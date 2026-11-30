@@ -464,7 +464,7 @@ test("app: sections off with Bots off, and without a configured group", async ()
 test("CSS: the Assistant's threads are one line (title, agent icon, status); branch, computer and project hidden", async () => {
   const css = (await import("node:fs")).readFileSync(new URL("../src/styles/content.css", import.meta.url), "utf8");
   const block = css.split("/* ---------- The Assistant's threads: one line ----------")[1].split("/* Settle is just its check mark")[0];
-  assert.match(block, /> \.h-5 > :not\(\.group\\\/sidebar-status-slot\)/, "project icon, pin and name hidden");
+  assert.match(block, /> \.h-5:has\(> \.group\\\/sidebar-status-slot\) > :not\(\.group\\\/sidebar-status-slot\)/, "project icon, pin and name hidden only on the status line");
   assert.match(block, /> \.mt-0\\\.5 > :not\(\[aria-hidden="true"\]\)/, "branch hidden");
   assert.match(block, /> :not\(:last-child\) \{\s*display: none/, "computer icon hidden, agent icon (last) kept");
 });

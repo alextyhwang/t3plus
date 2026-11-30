@@ -109,6 +109,17 @@ with sync_playwright() as p:
         expect(toggle).to_have_attribute('aria-expanded', 'true')
     else:
         expect(header).to_have_count(0)
+
+    # Exercise the packaged Assistant row styles even in the unconfigured build.
+    row = page.locator('[data-sidebar-row="env1:o1"]')
+    row.locator('..').evaluate("el => el.setAttribute('data-t3plus-group', 'item')")
+    # The title and status lines can share T3's height class.
+    row.locator('.mt-1').evaluate("el => el.classList.add('h-5')")
+    title = row.locator('[dir]')
+    expect(title).to_have_text('Draft the release notes')
+    expect(title).to_be_visible()
+    expect(row.locator('.slot')).to_be_visible()
+    expect(row.locator('.project')).to_be_hidden()
     assert not errors, errors
     browser.close()
 assistant = 'the Assistant renders above the inbox and folds/reopens' if group else 'no Assistant group (not configured)'

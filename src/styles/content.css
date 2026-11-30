@@ -2527,7 +2527,7 @@ html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-
 html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.h-5, .mt-1, .mt-0\.5) {
   display: contents !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > :not(.group\/sidebar-status-slot),
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .mt-1 > [dir]) > .h-5:has(> .group\/sidebar-status-slot) > :not(.group\/sidebar-status-slot),
 html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 > :not([aria-hidden="true"]) {
   display: none !important;
 }

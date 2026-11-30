@@ -4,6 +4,10 @@ Short history of t3+ releases. Details live in README.md; plans in ROADMAP.md.
 
 ## Unreleased
 
+## 0.19.2 (2026-11-30)
+
+- Restored titles in the Assistant group when T3 gives the title and status lines the same height class.
+
 ## 0.19.1 (2026-11-27)
 
 - Home widgets are back on the new-thread page. T3's November 26 update
