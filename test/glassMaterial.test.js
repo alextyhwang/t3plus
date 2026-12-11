@@ -35,14 +35,19 @@ test("glass follows the visible context-row host and native rim, ignoring the hi
   assert.equal(style.getPropertyValue('--t3plus-native-glass-fill'),'rgba(50,20,60,0.42)','attached main surface wins over host and shell');
 });
 
-test("custom-theme material updates without guessing from --card and cleans up when absent or disabled",()=>{
+test("custom-theme material updates without guessing from --card and keeps it while no composer shows and cleans up without glass or when disabled",()=>{
   const f=fixture();syncGlassMaterial(f.doc,f.win);
   f.set(f.host,'::before',{...f.glass,backgroundColor:'rgba(210,180,220,0.28)',backdropFilter:'blur(24px) saturate(1.35)'});
   syncGlassMaterial(f.doc,f.win);
   assert.equal(f.doc.documentElement.style.getPropertyValue('--t3plus-native-glass-fill'),'rgba(210,180,220,0.28)');
-  f.host.getBoundingClientRect=()=>({width:0});
+  for (const el of [f.shell,f.host,f.main]) el.getBoundingClientRect=()=>({width:0});
   assert.equal(syncGlassMaterial(f.doc,f.win),false);
-  assert.equal(f.doc.documentElement.style.getPropertyValue('--t3plus-native-glass-filter'),'');
+  assert.equal(f.doc.documentElement.style.getPropertyValue('--t3plus-native-glass-filter'),'blur(24px) saturate(1.35)','no composer on screen (a route change) keeps the last material');
+  for (const el of [f.shell,f.host,f.main]) el.getBoundingClientRect=()=>({width:300});
+  f.set(f.host,'::before',{...f.glass,backdropFilter:'none'});
+  assert.equal(syncGlassMaterial(f.doc,f.win),false);
+  assert.equal(f.doc.documentElement.style.getPropertyValue('--t3plus-native-glass-filter'),'','a shown composer without glass clears it');
+  f.set(f.host,'::before',{...f.glass,backgroundColor:'rgba(210,180,220,0.28)',backdropFilter:'blur(24px) saturate(1.35)'});
   f.host.getBoundingClientRect=()=>({width:300});syncGlassMaterial(f.doc,f.win);
   f.doc.documentElement.removeAttribute('data-t3plus-glass');
   syncGlassMaterial(f.doc,f.win);

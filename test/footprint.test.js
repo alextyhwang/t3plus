@@ -165,6 +165,12 @@ test("an APNG holds every frame's image data in order, each shown for the frame 
 });
 
 test("animated faces carry the encoder's animated PNG; the avatar shows it instead of stepping the sheet", () => {
+  // Sidebar rows use the still face (resolveBotPresentation); botArt still draws every mood.
+  const viewOf = (mood) => {
+    const art = botArt("blue", "circle", mood);
+    const still = resolveBotPresentation({ key: "env1:b" }, { color: "blue", shape: "circle" });
+    return { ...still, mood, fill: art.url, frames: art.frames, duration: art.duration, motion: art.motion };
+  };
   const calls = [];
   setBotArtEncoder((pixels, width, height, fills, timing) => {
     calls.push(timing);
@@ -179,11 +185,11 @@ test("animated faces carry the encoder's animated PNG; the avatar shows it inste
 
     const dom = createDom("/", "<span id='a'></span>");
     const el = dom.window.document.getElementById("a");
-    applyAvatarVars(el, resolveBotPresentation({ key: "env1:b", status: "working" }, { color: "blue", shape: "circle" }));
+    applyAvatarVars(el, viewOf("working"));
     assert.equal(el.getAttribute("data-animated"), "image");
     assert.equal(el.style.getPropertyValue("--t3plus-bot-motion"), working.motion);
     assert.equal(el.style.getPropertyValue("--t3plus-bot-fill"), working.url, "the sheet stays for reduced motion");
-    applyAvatarVars(el, resolveBotPresentation({ key: "env1:b", status: "idle" }, { color: "blue", shape: "circle" }));
+    applyAvatarVars(el, viewOf("idle"));
     assert.equal(el.hasAttribute("data-animated"), false);
     assert.equal(el.style.getPropertyValue("--t3plus-bot-motion"), "");
   } finally {
@@ -192,7 +198,7 @@ test("animated faces carry the encoder's animated PNG; the avatar shows it inste
   // Without an animated PNG (SVG fallback) the keyframes step the sheet.
   const dom = createDom("/", "<span id='a'></span>");
   const el = dom.window.document.getElementById("a");
-  applyAvatarVars(el, resolveBotPresentation({ key: "env1:b", status: "working" }, { color: "blue", shape: "circle" }));
+  applyAvatarVars(el, viewOf("working"));
   assert.equal(el.getAttribute("data-animated"), "");
 });
 
@@ -220,4 +226,36 @@ test("the glow is rendered again only when something it draws changes", () => {
   renderer.update({ mode: "image", settings, imageSrc: "/a.svg", host, cx: 0.5 });
   renderer.update({ mode: "image", settings, imageSrc: "/b.svg", host, cx: 0.5 });
   assert.equal(timers.length, 4, "the image mode renders each image");
+});
+
+test("switching between a thread and the new-thread page changes no glow variable once both were placed", () => {
+  // Every element inherits <html>'s variables: a changed value restyles the whole page.
+  const dom = createDom("/", "");
+  const doc = dom.window.document;
+  const win = { setTimeout: () => 0, clearTimeout: () => {}, devicePixelRatio: 1, getComputedStyle: () => ({ color: "rgb(1, 2, 3)" }), performance: { now: () => 0 } };
+  const probe = { clearRect() {}, fillRect() {}, getImageData: () => ({ data: [255, 0, 0, 255] }) };
+  const fakeDoc = { documentElement: doc.documentElement, body: doc.body, createElement: (tag) => (tag === "canvas" ? { getContext: () => probe } : doc.createElement(tag)) };
+  const renderer = createBackdropRenderer({ win, doc: fakeDoc });
+  const host = doc.createElement("div");
+  host.getBoundingClientRect = () => ({ width: 800, height: 600, top: 0, left: 0 });
+  const settings = defaultSettings();
+  settings.composerGradient = { ...settings.composerGradient, accent: "#ff0000" };
+  const root = doc.documentElement;
+  const thread = () => renderer.update({ mode: "half-circle", settings, imageSrc: null, host, cx: 0.5 });
+  const draft = () => renderer.update({ mode: "half-circle", settings, imageSrc: null, host, cx: 0.5, cy: 0.3, wide: true });
+  thread();
+  draft();
+  assert.equal(root.style.getPropertyValue("--t3plus-glow-y-wide"), "180.00px");
+  assert.notEqual(root.style.getPropertyValue("--t3plus-glow-y"), "180.00px", "the thread's height is kept");
+  const style = root.getAttribute("style");
+  const writes = [];
+  new dom.window.MutationObserver((records) => writes.push(...records)).observe(root, { attributes: true, attributeFilter: ["style"] });
+  thread();
+  draft();
+  thread();
+  return new Promise((resolve) => setTimeout(resolve, 0)).then(() => {
+    assert.equal(root.getAttribute("style"), style);
+    assert.equal(writes.length, 0, "only data-t3plus-glow-wide flips");
+    assert.equal(root.hasAttribute("data-t3plus-glow-wide"), false);
+  });
 });

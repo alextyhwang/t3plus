@@ -1,9 +1,10 @@
 import { T3_DRAFTS_STORAGE_KEY, T3_SELECTORS, T3PLUS } from "./config.js";
 import { createCalendarCard } from "./calendarWidgets.js";
-import { createImmichView } from "./immichWidgets.js";
 import { createTasksPanel } from "./taskWidgets.js";
 
 const POLL_MS = 60 * 1000;
+/** Shortest details card worth keeping while a browser preview docks below it. */
+const MIN_DOCKED_HEIGHT = 240;
 /** Attributes that open, close or retarget T3's details card; the DOM watcher reacts to them. */
 export const DRAFT_DETAILS_ATTRIBUTES = Object.freeze(["hidden", "aria-hidden", "data-state", "data-closed", "data-workspace-focus-key", "data-project-id", "data-project-key"]);
 
@@ -26,25 +27,29 @@ export function readDraftIdentity(win, doc) {
 const draftKey = (draft) => `${draft.environmentId}:${draft.projectId}:${draft.threadId}:${draft.draftKey}`;
 
 /**
- * t3+'s widgets inside the Thread Details card of a new-thread draft: tasks
- * and the calendar in the Assistant project, recent photos in the Immich
- * project. Saved conversations keep their native details untouched.
+ * t3+'s widgets inside the Thread Details card of an Assistant project draft
+ * or saved thread: tasks and the calendar. Other conversations keep their
+ * native details untouched.
  *
  * assistant: { projectId, environmentId() } (the environment comes from the
- * bot feed); immich: { projectId, environmentId } (src/personal.js IMMICH).
+ * bot feed).
  * homeRect() is the home grid's box, which the tasks column ends at.
+ * previewDock(card) is the lowest bottom the card may have so a floating
+ * browser preview fits below it (floatingPreview.dockLimit), or null.
+ * openThread(threadId) opens a task's agent thread; threadStatus(threadId) is
+ * its T3 sidebar status (working, question, approval, ...) or null.
  */
-export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, immich: immichProject, homeRect }) {
-  const tasks = createTasksPanel(doc, { feed: feeds.tasks, schedule, now });
+export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, savedAssistant, homeRect, previewDock = null, openThread = null, threadStatus = () => null }) {
+  const tasks = createTasksPanel(doc, { feed: feeds.tasks, schedule, now, openThread, threadStatus });
   const calendar = createCalendarCard(doc, { feed: feeds.calendar, schedule, now });
-  const immich = createImmichView(doc, { feed: feeds.immich, schedule, now });
 
+  // Without a task API (src/personal.js TASKS_BASE) there are no widgets to show.
   const isAssistant = (draft) => Boolean(feeds.tasks) && draft.environmentId === assistant.environmentId() && draft.projectId === assistant.projectId;
-  const isImmich = (draft) => draft.environmentId === immichProject?.environmentId && draft.projectId === immichProject.projectId;
-  const currentDraft = (matches) => {
+  const currentDraft = () => {
     const draft = readDraftIdentity(win, doc);
-    return draft && matches(draft) ? draft : null;
+    return draft && isAssistant(draft) ? draft : null;
   };
+  const currentAssistant = () => currentDraft() ?? savedAssistant?.() ?? null;
 
   function activeCard(draft) {
     if (!draft) return null;
@@ -67,8 +72,8 @@ export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, 
   }
 
   /** Same draft, same card and host: a late response may still paint. */
-  const stillShowing = (matches, key, card, host) => () => {
-    const draft = currentDraft(matches);
+  const stillShowing = (key, card, host) => () => {
+    const draft = currentAssistant();
     return Boolean(draft && draftKey(draft) === key && activeCard(draft) === card && contentHost(card) === host);
   };
 
@@ -88,12 +93,18 @@ export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, 
     // three quarters of the viewport, still capped by T3's own max-height.
     const home = homeRect();
     const top = card.getBoundingClientRect().top;
-    const height = home?.height > 0 && home.bottom > top ? `${Math.round(home.bottom - top)}px` : "75dvh";
+    let px = home?.height > 0 && home.bottom > top ? Math.round(home.bottom - top) : null;
+    // A floating browser preview docks below the card. End the card where the
+    // preview still fits at the card's width, unless that leaves the widgets
+    // too little room; the preview then sits beside the card as before.
+    const dock = previewDock?.(card);
+    if (Number.isFinite(dock) && dock - top >= MIN_DOCKED_HEIGHT) px = Math.min(px ?? Math.round(win.innerHeight * 0.75), Math.floor(dock - top));
+    const height = px === null ? "75dvh" : `${px}px`;
     if (card.style.getPropertyValue("--t3plus-tasks-height") !== height) card.style.setProperty("--t3plus-tasks-height", height);
   }
 
   function syncAssistant() {
-    const draft = currentDraft(isAssistant);
+    const draft = currentAssistant();
     const card = activeCard(draft);
     const host = contentHost(card);
     if (!card || !host) {
@@ -104,23 +115,18 @@ export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, 
     }
     const key = draftKey(draft);
     layOut(card, host);
-    tasks.sync({ key, host, valid: () => {
-      const current = currentDraft(isAssistant);
-      return Boolean(current && activeCard(current) && draftKey(current) === key);
-    } });
-    calendar.sync({ key, host, before: tasks.element.parentElement === host ? tasks.element : null, valid: stillShowing(isAssistant, key, card, host) });
+    if (feeds.tasks) {
+      tasks.sync({ key, host, valid: () => {
+        const current = currentAssistant();
+        return Boolean(current && activeCard(current) && draftKey(current) === key);
+      } });
+    } else tasks.sync(null);
+    if (feeds.calendar) {
+      calendar.sync({ key, host, before: tasks.element.parentElement === host ? tasks.element : null, valid: stillShowing(key, card, host) });
+    } else calendar.reset();
   }
 
-  function syncImmich() {
-    const draft = currentDraft(isImmich);
-    const card = activeCard(draft);
-    const host = contentHost(card);
-    if (!card || !host) { immich.reset(); return; }
-    const key = draftKey(draft);
-    immich.sync({ key, host, valid: stillShowing(isImmich, key, card, host) });
-  }
-
-  const shown = () => tasks.element.isConnected || calendar.element.isConnected || immich.element.isConnected;
+  const shown = () => tasks.element.isConnected || calendar.element.isConnected;
   const onFocus = () => { tasks.focus(); calendar.focus(); schedule(); };
   const onStorage = (event) => { if (event.key === T3_DRAFTS_STORAGE_KEY) schedule(); };
   let timer = null;
@@ -128,7 +134,6 @@ export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, 
   return {
     sync() {
       syncAssistant();
-      syncImmich();
     },
     start() {
       // Passkeys run on the task site's origin in a small window; returning
@@ -142,7 +147,6 @@ export function createDraftDetails({ win, doc, schedule, now, feeds, assistant, 
       win.removeEventListener("storage", onStorage);
       win.clearInterval(timer);
       tasks.destroy();
-      immich.destroy();
       calendar.destroy();
       clearLayout();
     },

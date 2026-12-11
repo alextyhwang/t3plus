@@ -62,7 +62,7 @@ test("t3+ has its own Settings entry after Appearance and opens as its own secti
   assert.ok(!doc.documentElement.hasAttribute(T3PLUS.settingsAttr));
 });
 
-test("settings saved by v0.14 load unchanged, and the new title-first option defaults off", async () => {
+test("settings saved by v0.14 load unchanged, and Title first is turned on once (settings v3)", async () => {
   const storage = createFakeChromeStorage();
   const v14 = {
     version: 2,
@@ -85,8 +85,8 @@ test("settings saved by v0.14 load unchanged, and the new title-first option def
   assert.equal(switchFor("Sidebar profile tabs").getAttribute("aria-checked"), "false");
   assert.equal(switchFor("Compact sidebar header").getAttribute("aria-checked"), "false");
   assert.equal(switchFor("Usage widgets").getAttribute("aria-checked"), "false");
-  assert.equal(switchFor("Title first").getAttribute("aria-checked"), "false");
-  assert.ok(!doc.documentElement.hasAttribute(T3PLUS.titleFirstAttr));
+  assert.equal(switchFor("Title first").getAttribute("aria-checked"), "true", "v2 settings: Title first is turned on");
+  assert.ok(doc.documentElement.hasAttribute(T3PLUS.titleFirstAttr));
 
   // Smooth is the old "Pixel dither" off; the style underneath is kept.
   const smooth = panel.querySelector('input[value="smooth"]');
@@ -98,11 +98,13 @@ test("settings saved by v0.14 load unchanged, and the new title-first option def
   assert.equal(saved.composerGradient.ditherStyle, "grain");
   assert.equal(saved.composerGradient.accent, "#112233");
 
+  // Turned off after the upgrade, it stays off (v3 keeps the choice).
   click(dom, switchFor("Title first"));
   await settle();
-  assert.equal(storage.area.data.get(STORAGE_KEYS.settings).sidebar.titleFirst, true);
+  assert.equal(storage.area.data.get(STORAGE_KEYS.settings).sidebar.titleFirst, false);
+  assert.equal(storage.area.data.get(STORAGE_KEYS.settings).version, 3);
   app.watcher.flush();
-  assert.ok(doc.documentElement.hasAttribute(T3PLUS.titleFirstAttr));
+  assert.ok(!doc.documentElement.hasAttribute(T3PLUS.titleFirstAttr));
   app.stop();
 });
 

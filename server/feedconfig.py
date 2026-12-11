@@ -15,6 +15,10 @@ server/config.local.json next to this file, else a default:
     T3PLUS_IMMICH_URL    immichUrl    optional: private Immich API origin (off when unset)
     IMMICH_API_KEY       immichApiKey optional: server-only read key, never published
     T3PLUS_IMMICH_STATUS_URL immichStatusUrl optional: measured status JSON source
+    T3PLUS_ASSISTANT_PROJECT assistantProjectId the Assistant's T3 project
+                                      (ASSISTANT_GROUP.projectId in src/personal.js; default none)
+    T3PLUS_ROUTINES_CONFIG routinesConfig the t3plus.json whose `routines` list
+                                      names the routines (default <feedDir>/t3plus.json)
 """
 import json
 import os
@@ -46,3 +50,7 @@ ACTIVITY_URL = setting("activityUrl", "T3PLUS_ACTIVITY_URL")
 IMMICH_URL = setting("immichUrl", "T3PLUS_IMMICH_URL")
 IMMICH_API_KEY = setting("immichApiKey", "IMMICH_API_KEY")
 IMMICH_STATUS_URL = setting("immichStatusUrl", "T3PLUS_IMMICH_STATUS_URL")
+# Set it to ASSISTANT_GROUP.projectId in src/personal.js. Empty: no Assistant project.
+ASSISTANT_PROJECT = setting("assistantProjectId", "T3PLUS_ASSISTANT_PROJECT", "")
+# t3plus.json (profiles, marker) also lists the routines; publish_bot_feed.py reads only that list.
+ROUTINES_CONFIG = pathlib.Path(setting("routinesConfig", "T3PLUS_ROUTINES_CONFIG", FEED_DIR / "t3plus.json"))

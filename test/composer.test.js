@@ -110,3 +110,13 @@ test("without T3's conversation hook, the composer overlay's parent becomes the 
   app.stop();
   assert.equal(pane.hasAttribute(T3PLUS.backdropHostAttr), false);
 });
+
+test("CSS: on the new-thread page T3's context strip under the composer is clear over the backdrop; in a thread it keeps its glass", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8");
+  const rule = css.match(/html\[data-t3plus-backdrop\] \[data-chat-composer-overlay="true"\]\.inset-0 \[data-slot="composer-context-strip"\] \{([^}]*)\}/);
+  assert.ok(rule, "scoped to the hero overlay (inset-0), not a thread's bottom overlay");
+  assert.match(rule[1], /background: transparent !important;/);
+  assert.match(rule[1], /backdrop-filter: none !important;/);
+  assert.equal(css.match(/composer-context-strip"\]\s*\{/g)?.length, 1, "no unscoped strip rule");
+});

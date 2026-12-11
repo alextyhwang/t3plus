@@ -20,23 +20,14 @@ export const FEED_BASE = "";
 export const TASKS_BASE = "";
 
 /**
- * Optional Assistant group (docs/setup.md): a router bot's thread heads a group
- * at the top of the sidebar, and the active threads of its project sit under it,
- * except threads whose title starts with one of skipTitlePrefixes.
- * Example:
- *   Object.freeze({ botThreadId: "<thread id>", projectId: "<project id>", skipTitlePrefixes: Object.freeze([]) })
+ * Optional Assistant group (docs/assistant-group.md): the Assistant's row heads
+ * a group at the top of the sidebar and opens this project's new-thread draft,
+ * whose headline greets ownerName. The active top-level threads of the project
+ * sit under it, except workers whose title starts with one of skipTitlePrefixes.
+ * botThreadId is the Assistant's id for its face and profile membership (a
+ * thread id of your choice; settings saved for it follow it). label names the
+ * row (default "Assistant"). server/feedconfig.py ASSISTANT_PROJECT repeats
+ * projectId. Example:
+ *   Object.freeze({ botThreadId: "<thread id>", projectId: "<project id>", label: "Assistant", ownerName: "", skipTitlePrefixes: Object.freeze([]) })
  */
 export const ASSISTANT_GROUP = null;
-
-/**
- * Optional Immich photos in one project's new-thread details. The API key stays
- * on the server (server/publish_immich_feed.py). Empty ids and endpoints: off.
- */
-export const IMMICH = Object.freeze({
-  environmentId: "",
-  projectId: "",
-  feedEndpoint: "",
-  imageEndpoint: "",
-  libraryUrl: "",
-  maxPhotos: 4,
-});

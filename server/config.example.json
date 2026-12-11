@@ -5,5 +5,8 @@
   "timeZone": "America/Los_Angeles",
   "immichUrl": "",
   "immichApiKey": "",
-  "immichStatusUrl": ""
+  "immichStatusUrl": "",
+  "weather": { "label": "Springfield", "latitude": 39.8, "longitude": -89.65, "timeZone": "America/Chicago", "unit": "fahrenheit" },
+  "extraServices": [],
+  "deviceLabels": {}
 }

@@ -5,8 +5,18 @@ import { RemoteFeedError, clean, loadFailureMessage } from "./remoteFeed.js";
 const MAX_TEXT = 240;
 const VALID_BUCKETS = ["today", "upcoming", "waiting"];
 const VALID_CATEGORIES = ["schoolwork", "job", "personal"];
+const CLOSED_STATUSES = ["completed", "dismissed"];
+/** Tasks closed in the last 14 days, newest first; the server sends at most 50. */
+const MAX_RECENT = 50;
 const CATEGORY_LABELS = { schoolwork: "Schoolwork", job: "Job work", personal: "Personal" };
 const threadLink = (entry) => typeof entry?.thread_id === "string" && /^[A-Za-z0-9:._-]{1,500}$/.test(entry.thread_id) && entry.thread_url === `t3-thread://v1/${entry.thread_id}` ? entry.thread_url : null;
+
+const WORK_KIND = "work";
+/** The T3 thread id in "t3-thread://v1/<threadId>", or null. */
+export const threadIdOf = (url) => {
+  const match = typeof url === "string" ? /^t3-thread:\/\/v1\/([A-Za-z0-9:._-]{1,500})$/.exec(url) : null;
+  return match ? match[1] : null;
+};
 
 const TASK_ID = "[A-Za-z0-9._~-]{1,200}";
 /** Task API routes t3+ calls, relative to TASKS_API_ENDPOINT. The worker sends the task cookie to these only. */
@@ -35,12 +45,32 @@ function boardLoadMessage(response) {
   });
 }
 
-function normalizeTask(raw) {
+/** `YYYY-MM-DD` or an ISO timestamp with a UTC offset; anything else is undated. */
+function normalizeDeadline(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const [y, m, d] = text.split("-").map(Number);
+    const date = new Date(Date.UTC(y, m - 1, d));
+    return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d ? text : null;
+  }
+  return text.length <= 40 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(text) && Number.isFinite(Date.parse(text)) ? text : null;
+}
+
+function normalizeTask(raw, bucket = null) {
   if (!raw || typeof raw !== "object" || typeof raw.id !== "string" || !raw.id.trim() || typeof raw.title !== "string" || !raw.title.trim()) return null;
   const status = ["completed", "dismissed", "waiting", "open"].includes(raw.status) ? raw.status : "open";
   const priority = Number(raw.priority);
   const category = VALID_CATEGORIES.includes(raw.category) ? raw.category : null;
-  const actions = Array.isArray(raw.actions) ? raw.actions.filter((action) => action && typeof action.kind === "string" && typeof action.label === "string").slice(0, 8).map((action) => ({ kind: action.kind.slice(0, 80), label: clean(action.label, 80), state: action.state === "queued" || action.state === "running" ? action.state : "idle" })) : [];
+  // One agent action per open task: "Work on this". Older kinds (draft_reply,
+  // reserve_room, prepare, smoke_test) can no longer be queued, so they are dropped.
+  const actions = Array.isArray(raw.actions) ? raw.actions.filter((action) => action?.kind === WORK_KIND).slice(0, 1).map((action) => ({
+    kind: WORK_KIND,
+    label: clean(typeof action.label === "string" ? action.label : "", 80) || "Work on this",
+    help: clean(typeof action.help === "string" ? action.help : "", 240),
+    state: action.state === "queued" || action.state === "running" ? action.state : "idle",
+    threadId: threadIdOf(action.thread_url),
+  })) : [];
   const activity = Array.isArray(raw.activity) ? raw.activity.slice(0, 5).map((entry) => ({
     threadId: typeof entry?.thread_id === "string" ? entry.thread_id.slice(0, 500) : null,
     threadUrl: threadLink(entry),
@@ -66,12 +96,25 @@ function normalizeTask(raw) {
   const deadlineLabel = metadata(raw.deadline_label, 80);
   const waitingReason = metadata(raw.waiting_reason, 120);
   const agentHint = metadata(raw.agent_hint, 120);
+  const closedAt = typeof raw.closed_at === "string" && raw.closed_at.length <= 40 && Number.isFinite(Date.parse(raw.closed_at)) ? raw.closed_at : null;
   return {
     id: raw.id.trim().slice(0, 160),
     title: clean(raw.title, MAX_TEXT),
     status,
     deadlineLabel,
+    deadline: normalizeDeadline(raw.deadline),
+    // The server's planner decides Today; the bucket is the fallback.
+    view: VALID_BUCKETS.includes(raw.view) ? raw.view : bucket,
     overdue: raw.overdue === true,
+    // Only an explicit false locks a row: MyCourses evidence closes it.
+    canComplete: raw.can_complete !== false,
+    // MyCourses coursework; a missing field means false.
+    homework: raw.homework === true,
+    // A job assessment the server plans ASAP; it leads its group.
+    asap: raw.asap === true,
+    completionNote: raw.can_complete === false ? clean(typeof raw.completion_note === "string" ? raw.completion_note : "", 160) : "",
+    closedAt,
+    closedByMycourses: raw.closed_by_mycourses === true,
     priority: Number.isFinite(priority) ? Math.max(0, Math.min(9, priority)) : null,
     waitingReason,
     agentHint,
@@ -81,7 +124,6 @@ function normalizeTask(raw) {
     revision: Number.isInteger(raw.revision) && raw.revision >= 0 ? raw.revision : null,
     actions,
     activity,
-    threadUrl: activity.find((entry) => entry.threadUrl)?.threadUrl ?? "",
   };
 }
 
@@ -100,13 +142,23 @@ export function parseTasksBoardText(text) {
   for (const key of VALID_BUCKETS) {
     if (!Array.isArray(raw[key])) continue;
     for (const entry of raw[key]) {
-      const task = normalizeTask(entry);
-      if (!task || seen.has(task.id) || task.status === "completed" || task.status === "dismissed") continue;
+      const task = normalizeTask(entry, key);
+      if (!task || seen.has(task.id) || CLOSED_STATUSES.includes(task.status)) continue;
       seen.add(task.id);
       buckets[key].push(task);
     }
   }
-  return { ...buckets, tasks: VALID_BUCKETS.flatMap((key) => buckets[key]) };
+  // Optional: older services send no recent list.
+  const recent = [];
+  const recentSeen = new Set();
+  for (const entry of Array.isArray(raw.recent) ? raw.recent : []) {
+    const task = normalizeTask(entry);
+    if (!task || !CLOSED_STATUSES.includes(task.status) || seen.has(task.id) || recentSeen.has(task.id)) continue;
+    recentSeen.add(task.id);
+    recent.push(task);
+    if (recent.length >= MAX_RECENT) break;
+  }
+  return { ...buckets, tasks: VALID_BUCKETS.flatMap((key) => buckets[key]), recent };
 }
 
 export function createTasksFeed({ requestRemote, endpoint = TASKS_BOARD_ENDPOINT, page = TASKS_PAGE_ENDPOINT, signIn } = {}) {
@@ -161,9 +213,26 @@ export function createTasksFeed({ requestRemote, endpoint = TASKS_BOARD_ENDPOINT
       const value = await request(idPath(task.id, "/edit"), "POST", { revision: task.revision, action: "complete" });
       return normalizeTask(value.task ?? value);
     },
-    async runTask(task, kind) {
+    /** "Not doing it": closes the task without counting it as done. */
+    async dismissTask(task) {
+      const value = await request(idPath(task.id, "/edit"), "POST", { revision: task.revision, action: "dismiss" });
+      return normalizeTask(value.task ?? value);
+    },
+    /** Pushes the task to tomorrow; the server moves its date and plan. */
+    async moveToTomorrow(task) {
+      const value = await request(idPath(task.id, "/edit"), "POST", { revision: task.revision, action: "tomorrow" });
+      return normalizeTask(value.task ?? value);
+    },
+    /** Reopens a completed or dismissed task (Undo and the Done view). */
+    async reopenTask(task) {
+      const value = await request(idPath(task.id, "/edit"), "POST", { revision: task.revision, changes: { state: "open" } });
+      return normalizeTask(value.task ?? value);
+    },
+    /** Starts (or returns) the task's one agent thread: { state, threadId }. */
+    async runTask(task, kind = WORK_KIND) {
       const value = await request(idPath(task.id, "/run"), "POST", { revision: task.revision, kind });
-      return value;
+      const state = value?.state === "queued" || value?.state === "running" ? value.state : "queued";
+      return { state, threadId: threadIdOf(value?.thread_url) };
     },
     async updateCategory(task, category) {
       if (!VALID_CATEGORIES.includes(category)) throw new TasksRequestError("Choose a valid task category.", 400);
@@ -173,5 +242,5 @@ export function createTasksFeed({ requestRemote, endpoint = TASKS_BOARD_ENDPOINT
   };
 }
 
-export { CATEGORY_LABELS, VALID_CATEGORIES };
+export { CATEGORY_LABELS, VALID_CATEGORIES, normalizeDeadline };
 

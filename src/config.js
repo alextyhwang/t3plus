@@ -53,6 +53,10 @@ export const T3_SELECTORS = Object.freeze({
   /** T3's thread details panel card (ThreadDetailsPanel) and its usage limits section. */
   threadDetailsCard: "[data-thread-details-card]",
   draftProjectTrigger: "[data-draft-project-trigger]",
+  /** The sidebar's New thread button (Sidebar.tsx onNewThread): T3's "New thread in" palette, or a draft in a one-project scope. */
+  newThreadButton: 'button[aria-label="New thread"]',
+  /** T3's command palette dialog (CommandPalette.tsx). */
+  commandPalette: '[data-command-palette="true"]',
   threadDetailsUsage: 'section[aria-label="Usage limits"]',
   /** The Usage page chart (UsageProviderChart): "Daily processed tokens by provider", "Hourly cost by provider". */
   usageChart: 'svg[role="img"][aria-label$=" by provider"]',
@@ -68,7 +72,11 @@ export const T3_SELECTORS = Object.freeze({
   previewResize: "[data-preview-mini-player-resize]",
   previewClose: 'button[aria-label="Close floating preview"]',
   nativeBrowserSurface: "[data-browser-surface-slot]",
+  /** ServerBrowserSurface.tsx: the page canvas fills a flex-1 box above T3's control strip. */
+  serverBrowserSurface: "[data-server-browser-surface]",
+  serverBrowserCanvas: "[data-server-browser-surface] canvas",
   chatCanvas: "[data-chat-canvas]",
+  detailsPanelAttr: "data-thread-details-panel",
   chatColumn: "[data-chat-column]",
   /** On the chat column while the browser preview is maximized over it. */
   chatColumnMaximizedAwayAttr: CHAT_COLUMN_MAXIMIZED_AWAY_ATTR,
@@ -156,6 +164,8 @@ export const T3PLUS = Object.freeze({
   botAttr: "data-t3plus-bot",
   /** On the visible title span inside a bot row. */
   botTitleAttr: "data-t3plus-bot-title",
+  /** On a bot row: T3's state classes on its title as words (bots.js botTitleTone), for the shown name's weight and color. */
+  botToneAttr: "data-t3plus-bot-tone",
   /** On a bot row's second line (T3's title line), set by bots.js; the Assistant group mounts its summary there. */
   botTitleLineAttr: "data-t3plus-bot-title-line",
   /** On the open bot thread's breadcrumb heading, and on a bot's thread hover card title. */
@@ -186,10 +196,16 @@ export const T3PLUS = Object.freeze({
   controlInHeaderAttr: "data-t3plus-control-in-header",
   /** On <html> while the home widgets are shown. */
   homeAttr: "data-t3plus-home",
+  /** On T3's new-thread composer overlay while the home widgets show: its layout variables live there, not on <html>. */
+  heroAttr: "data-t3plus-hero",
+  /** On T3's "Usage limits" details section while the new-thread page shows (its widgets show both pools). */
+  usageHiddenAttr: "data-t3plus-usage-hidden",
   /** On elements t3+ inserted into T3's DOM (bot avatars). */
   ownedAttr: "data-t3plus-owned",
   /** On an Assistant group <li> (T3's own or a t3+ stand-in): "header" | "item" | "end". */
   groupAttr: "data-t3plus-group",
+  /** On the Assistant header while one of its thread rows shows below it. */
+  groupItemsAttr: "data-t3plus-group-items",
   /** On a t3+ stand-in <li>, drawn when T3 renders no row for a group thread. Value: thread key. */
   standInAttr: "data-t3plus-standin",
   /** On the visible title span of a group row with sub-threads: the count. */
@@ -224,6 +240,14 @@ export const STORAGE_KEYS = Object.freeze({
   homeFeedCache: "t3plus.homeFeed.cache.v1",
   /** Assistant group view state: { expanded } (a viewing choice, local). */
   assistantGroup: "t3plus.assistantGroup.v1",
+  /** Project -> profile choices made in t3+, on top of t3plus.json (projectProfiles.js). */
+  projectProfiles: "t3plus.projectProfiles.v1",
+  /** Project folders seen in the sidebar, so Settings can list them. */
+  knownProjects: "t3plus.knownProjects.v1",
+  /** Encoded bot faces, reused across page loads (artCache.js). Never synced or exported. */
+  artCache: "t3plus.artCache.v1",
+  /** The last few rendered glow sprites, by render key (artCache.js createGlowCache). Never synced or exported. */
+  glowCache: "t3plus.glowCache.v1",
 });
 
 const options = (list) => Object.freeze(list.map(([value, label]) => Object.freeze({ value, label })));
@@ -248,7 +272,7 @@ export const WALLPAPERS = Object.freeze([
 export const IMAGE_SOURCES = Object.freeze([...WALLPAPERS.map(({ id }) => id), "upload"]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  version: 2,
+  version: 3,
   /** The background behind the composer (kept under its v1 name so v1 choices carry over). */
   composerGradient: Object.freeze({
     enabled: true,
@@ -275,7 +299,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     bots: true,
     /** Hide the "T3 Code" logo row and put T3's collapse button before the breadcrumbs. */
     compactHeader: true,
-    titleFirst: false,
+    /** Title on top, then project and icons (on since 0.23.4; settings v3 turns it on once). */
+    titleFirst: true,
   }),
   home: Object.freeze({
     /** Activity, limits and spend under the new-thread composer. */

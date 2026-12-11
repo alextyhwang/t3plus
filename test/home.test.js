@@ -99,13 +99,14 @@ test("Codex pool: Plus weeks (Pro = 10x), recorded line, projection at the recor
   const { burn } = projectPool({ recorded: f.codexSeries, left: pool.left, cap: pool.cap, refills: [], now, until: now + 3600000 });
   assert.ok(Math.abs(burn - 10) < 0.01, "10 points an hour, from the last day of the recorded line");
   assert.equal(pool.recorded.at(-1).left, 600, "the line ends at the live value");
-  assert.deepEqual(pool.nextRefill, { at: Date.UTC(2026, 10, 13), amount: 100 }, "Personal's week comes back first");
-  // Projection: 600 falling 10/h; Personal +100 lands at 18h, Team +500 at 66h, just before it would run out.
-  const at = (h) => pool.projected.find((p) => p.t === now + h * 3600000).left;
+  const personal = { id: "Personal", label: "Personal", at: Date.UTC(2026, 10, 13), amount: 100 };
+  assert.deepEqual(pool.nextRefill, { at: personal.at, until: personal.at, amount: 100, parts: [personal] }, "Personal's week comes back first");
+  // Projection: 600 falling 10/h; Personal resets to 100 at 18h, Team resets to 1000 at 66h.
+  const at = (h) => Math.round(pool.projected.find((p) => p.t === now + h * 3600000).left);
   assert.equal(at(17.5), 425);
   assert.equal(at(18), 520, "refill lands");
   assert.equal(at(65.5), 45);
-  assert.equal(at(66), 540, "Team's week comes back first");
+  assert.equal(at(66), 1013, "Team's full week comes back");
   assert.equal(pool.runsOutAt, null, "lasts the 3-day window");
   const tight = poolModel({ ...f, codexSeries: f.codexSeries.map((p) => ({ ...p, left: p.left * 3 })) }, "codex", now);
   assert.equal(tight.runsOutAt, now + 23.5 * 3600000, "30/h: 60 left at 18h, +100, out by 23.5h");
@@ -214,6 +215,72 @@ test("app: the widgets also mount on older T3's centered hero (items-center)", a
   }
 });
 
+test("app: moving T3's composer between the new-thread page and a thread is followed at once, not after the throttle", async () => {
+  const dom = createDom("/draft/abc", HERO);
+  const doc = dom.window.document;
+  const { app } = createApp(dom, undefined, { homeFeed: { readCache: async () => null, load: async () => null } });
+  const home = () => doc.documentElement.hasAttribute(T3PLUS.homeAttr);
+  const microtask = () => new Promise((r) => queueMicrotask(r));
+  try {
+    await app.start();
+    app.watcher.flush();
+    assert.equal(home(), true, "hero");
+    // The test throttle is 10 s, so only the same-frame path can update these.
+    const overlay = doc.querySelector('[data-chat-composer-overlay="true"]');
+    overlay.className = DOCKED_CLASS;
+    await microtask();
+    assert.equal(home(), false, "the overlay's class flips to a thread");
+    overlay.className = HERO_CLASS;
+    await microtask();
+    assert.equal(home(), true, "and back to the new-thread page");
+    // T3 can also swap in a new overlay with the route.
+    const docked = overlay.cloneNode(true);
+    docked.className = "pointer-events-none absolute inset-x-0 bottom-0 z-20";
+    overlay.replaceWith(docked);
+    await microtask();
+    assert.equal(home(), false, "a docked overlay replaces the hero");
+    // Other class changes are not watched, and the composer staying put is not urgent.
+    doc.querySelector('[data-slot="sidebar-inner"]').classList.add("hovered");
+    docked.classList.add("pt-2");
+    await microtask();
+    assert.equal(home(), false);
+  } finally {
+    app.stop();
+    dom.window.close();
+  }
+});
+
+test("app: back on the new-thread page, the glow is placed where the composer sits with the home widgets, in the same check", async () => {
+  const dom = createDom("/env1/a1", HERO.replace(HERO_CLASS, DOCKED_CLASS));
+  const doc = dom.window.document;
+  const root = doc.documentElement;
+  const rect = (top, height, left = 0, width = 1000) => ({ top, height, left, width, right: left + width, bottom: top + height });
+  doc.querySelector('[data-workspace-area="conversation"]').getBoundingClientRect = () => rect(0, 1000);
+  // T3 centers the hero composer; the home widgets' top-down layout lifts it.
+  doc.querySelector('[data-chat-composer-surface="true"]').getBoundingClientRect = () =>
+    root.hasAttribute(T3PLUS.homeAttr) ? rect(200, 100, 200, 600) : rect(450, 100, 200, 600);
+  const jobs = [];
+  const { app } = createApp(dom, undefined, {
+    homeFeed: { readCache: async () => null, load: async () => null },
+    backdropRenderer: { update: (job) => jobs.push(job), clear() {} },
+  });
+  try {
+    await app.start();
+    app.watcher.flush();
+    assert.equal(jobs.at(-1).cy, null, "in a thread the glow sits at the bottom");
+    const overlay = doc.querySelector('[data-chat-composer-overlay="true"]');
+    overlay.className = HERO_CLASS;
+    await new Promise((r) => queueMicrotask(r));
+    assert.equal(root.hasAttribute(T3PLUS.homeAttr), true);
+    // One placement, already at the lifted composer (200 + 0.9 * 100), never the centered one.
+    const hero = jobs.filter((job) => job.cy !== null);
+    assert.deepEqual(hero.map((job) => job.cy), [0.29]);
+  } finally {
+    app.stop();
+    dom.window.close();
+  }
+});
+
 test("app: the widgets are as wide as the composer, but never wider than the room on its narrower side of the pane", async () => {
   const dom = createDom("/draft/abc", HERO);
   const doc = dom.window.document;
@@ -221,12 +288,16 @@ test("app: the widgets are as wide as the composer, but never wider than the roo
   doc.querySelector('[data-workspace-area="conversation"]').getBoundingClientRect = rect(0, 1000);
   const stack = doc.querySelector('[data-chat-composer-stack="true"]');
   const { app } = createApp(dom, undefined, { homeFeed: { readCache: async () => null, load: async () => null } });
-  const width = () => doc.documentElement.style.getPropertyValue("--t3plus-home-width");
+  // On the home cards, which read it: never on <html>, where a change restyles the whole page.
+  const overlay = doc.querySelector('[data-chat-composer-overlay="true"]');
+  const width = () => doc.getElementById(T3PLUS.homeId).style.getPropertyValue("--t3plus-home-width");
   try {
     stack.getBoundingClientRect = rect(200, 600); // centered in the pane
     await app.start();
     app.watcher.flush();
     assert.ok(doc.getElementById(T3PLUS.homeId), "mounted");
+    assert.equal(overlay.hasAttribute(T3PLUS.heroAttr), true);
+    assert.equal(doc.documentElement.style.getPropertyValue("--t3plus-home-width"), "");
     assert.equal(width(), "600px", "the composer's width");
     stack.getBoundingClientRect = rect(600, 600); // pushed right: 100px to the pane's right edge
     app.watcher.flush();
@@ -234,6 +305,12 @@ test("app: the widgets are as wide as the composer, but never wider than the roo
     stack.getBoundingClientRect = rect(950, 600); // center outside the pane
     app.watcher.flush();
     assert.equal(width(), "0px", "never negative");
+    // Leaving the new-thread page takes the marker and the variables off the overlay.
+    overlay.className = "";
+    app.watcher.flush();
+    assert.equal(overlay.hasAttribute(T3PLUS.heroAttr), false);
+    assert.equal(overlay.style.getPropertyValue("--t3plus-hero-top"), "");
+    assert.equal(doc.getElementById(T3PLUS.homeId), null, "the cards leave with the page");
   } finally {
     app.stop();
     dom.window.close();
@@ -244,14 +321,33 @@ test("Claude pool weights plans: Max ($100) is 5x Pro ($20), so Pro + Max = 600%
   const withPlans = JSON.parse(JSON.stringify(FEED));
   withPlans.limits.claude = [
     { id: "claudeAgent", label: "Claude", plan: "Claude Pro", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 85, resetsAt: "2026-11-14T10:00:00Z" }] },
-    { id: "claude_xello2", label: "Xello2", plan: "Claude Max", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 40, resetsAt: "2026-11-17T11:00:00Z" }] },
+    { id: "claude_team", label: "Team", plan: "Claude Max", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 40, resetsAt: "2026-11-17T11:00:00Z" }] },
   ];
   const pool = poolModel(parseHomeFeedText(JSON.stringify(withPlans)), "claude", Date.UTC(2026, 10, 12, 6));
   assert.equal(pool.cap, 600);
   assert.equal(pool.left, 15 + 300);
-  assert.deepEqual(pool.refills.map((r) => r.amount), [85], "only refills inside the 3-day window are drawn");
+  assert.deepEqual(pool.refills.map((r) => r.amount), [100], "only resets inside the 3-day window are drawn");
   const week = poolModel(parseHomeFeedText(JSON.stringify(withPlans)), "claude", Date.UTC(2026, 10, 12, 6), { ahead: 7 });
-  assert.deepEqual(week.refills.map((r) => r.amount), [85, 200], "a Max refill brings back 5x as much");
+  assert.deepEqual(week.refills.map((r) => r.amount), [100, 500], "a Max reset restores 5x as much");
+});
+
+test("pool resets restore full account capacity after the aggregate projection reaches zero", () => {
+  const now = Date.UTC(2026, 10, 20, 0);
+  const f = parseHomeFeedText(JSON.stringify({
+    ...FEED,
+    limits: {
+      ...FEED.limits,
+      claude: [
+        { id: "max", label: "Team", plan: "Claude Max", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 70, resetsAt: "2026-11-20T06:00:00Z" }] },
+        { id: "pro", label: "Side", plan: "Claude Pro", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 37, resetsAt: "2026-11-20T12:00:00Z" }] },
+      ],
+    },
+    claudeSeries: [[(now - 2 * 3600000) / 1000, 333, 600], [now / 1000, 213, 600]],
+  }));
+  const pool = poolModel(f, "claude", now, { ahead: 1 });
+  assert.deepEqual(pool.refills.map((r) => [r.label, r.amount]), [["Team", 500], ["Side", 100]]);
+  assert.equal(pool.projected.find((p) => p.t === now + 6 * 3600000).left, 500, "Max reset restores its full capacity");
+  assert.ok(pool.projected.some((p) => p.t === now + 12 * 3600000 && p.left > 0), "Side reset remains in the projection");
 });
 
 test("Activity uses the activity source's tokens per day when the feed has them", async () => {
@@ -321,6 +417,10 @@ test("the glow position changes instantly and the watcher skips its throttle rig
   const css = await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8");
   assert.doesNotMatch(css, /--t3plus-glow-[xy]\s+\d+(?:ms|s)/, "no position tween during navigation");
   assert.match(css, /\.t3plus-home\s*\{[\s\S]*max-width: calc\(100vw - 1rem\)/);
+  // Non-inherited, so a change restyles only the element that carries it, not the cards under it.
+  for (const name of ["--t3plus-hero-top", "--t3plus-home-width", "--t3plus-home-max-height"]) {
+    assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
+  }
   assert.match(css, /\.t3plus-w-now-label\s*\{[\s\S]*bottom: calc\(100% - 0\.375rem\)/);
   assert.match(css, /\.t3plus-details-pool \.t3plus-w-pool-head\s*\{[\s\S]*flex-wrap: wrap/);
   const { createDomWatcher } = await import("../src/domWatcher.js");
@@ -337,4 +437,85 @@ test("the glow position changes instantly and the watcher skips its throttle rig
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(runs, 3, "still unthrottled during the burst");
   watcher.stop();
+});
+
+test("pool resets that land together read as one: two Max weeks an hour apart are +1,000%", async () => {
+  const { groupResets } = await import("../src/homeData.js");
+  const now = Date.UTC(2026, 11, 3, 22);
+  const f = parseHomeFeedText(JSON.stringify({
+    ...FEED,
+    limits: {
+      ...FEED.limits,
+      claude: [
+        { id: "a", label: "Avery", plan: "Claude Max", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 71, resetsAt: "2026-12-04T17:00:00Z" }] },
+        { id: "x", label: "Team", plan: "Claude Max", windows: [{ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: 100, resetsAt: "2026-12-04T18:00:00Z" }] },
+      ],
+    },
+  }));
+  const pool = poolModel(f, "claude", now);
+  assert.equal(pool.cap, 1000);
+  assert.equal(pool.left, 145);
+  assert.equal(pool.nextRefill.amount, 1000, "both accounts' resets");
+  assert.equal(pool.nextRefill.at, Date.UTC(2026, 11, 4, 17));
+  assert.equal(pool.nextRefill.until, Date.UTC(2026, 11, 4, 18));
+  assert.deepEqual(pool.nextRefill.parts.map((r) => [r.label, r.amount]), [["Avery", 500], ["Team", 500]]);
+  assert.deepEqual(pool.resets.map((g) => g.amount), [1000], "one label on the chart");
+  assert.equal(pool.refills.length, 2, "the projection still applies each reset at its own time");
+  // Resets further apart stay separate.
+  const hour = 3600000;
+  assert.deepEqual(groupResets([{ at: 0, amount: 1 }, { at: 3 * hour, amount: 2 }, { at: 3 * hour + 1, amount: 4 }]).map((g) => g.amount), [3, 4]);
+  assert.deepEqual(groupResets([]), []);
+});
+
+test("5-hour sessions: what is left, when it runs out at this session's pace or resets; used-up weeks and sessions not started", async () => {
+  const { sessionModel } = await import("../src/homeData.js");
+  const hour = 3600000;
+  const now = Date.UTC(2026, 11, 3, 23);
+  const iso = (t) => new Date(t).toISOString();
+  const weekly = (used) => ({ label: "Weekly", kind: "weekly", durationMins: 10080, usedPercent: used, resetsAt: iso(now + 50 * hour) });
+  const session = (used, resetIn) => ({ label: "Session", kind: "session", durationMins: 300, usedPercent: used, resetsAt: resetIn === null ? null : iso(now + resetIn) });
+  // Avery: 2h into the session (resets in 3h), 40% used: 20%/h, out in 3h... exactly at the reset, so it lasts.
+  // Bello: 1h in (resets in 4h), 50% used: out in 1h, before the reset.
+  // Team: its week is used up, so its session does not count.
+  // Fresh: no session yet. Pro: no session window.
+  const s = sessionModel([
+    { label: "Avery", windows: [session(40, 3 * hour), weekly(10)] },
+    { label: "Bello", windows: [session(50, 4 * hour), weekly(10)] },
+    { label: "Team", windows: [session(0, null), weekly(100)] },
+    { label: "Fresh", windows: [session(0, null), weekly(0)] },
+    { label: "Pro", windows: [weekly(5)] },
+  ], now);
+  assert.deepEqual(s.accounts.map((a) => [a.label, a.left, a.out]), [["Avery", 60, false], ["Bello", 50, false], ["Fresh", 100, false]]);
+  assert.equal(s.accounts[0].outAt, null, "lasts until its reset");
+  assert.equal(s.accounts[1].outAt, now + hour);
+  assert.equal(s.accounts[2].resetAt, null, "not started");
+  assert.equal(s.next.label, "Bello", "the first to hit its limit");
+  assert.deepEqual([s.limited, s.out, s.unlimited], [3, 0, 1]);
+  // Every limited account at its limit: when the first comes back.
+  const out = sessionModel([
+    { label: "A", windows: [session(100, 2 * hour), weekly(30)] },
+    { label: "B", windows: [session(100, hour), weekly(30)] },
+  ], now);
+  assert.equal(out.next, null);
+  assert.equal(out.back.label, "B");
+  assert.equal(out.back.resetAt, now + hour);
+  assert.equal(sessionModel([{ label: "Pro", windows: [weekly(5)] }], now), null, "no session limits, no band");
+  // The yellow band: every usable account at its limit at once, until the first is back.
+  assert.equal(s.blocked, null, "Pro has no 5-hour limit, and Avery and Fresh have room");
+  assert.deepEqual(out.blocked, { from: now, to: now + hour });
+  const soon = sessionModel([
+    { label: "A", windows: [session(50, 4 * hour), weekly(30)] }, // out in 1h, back in 4h
+    { label: "B", windows: [session(100, 2 * hour), weekly(30)] }, // out now, back in 2h
+  ], now);
+  assert.deepEqual(soon.blocked, { from: now + hour, to: now + 2 * hour });
+  const pro = sessionModel([{ label: "B", windows: [session(100, 2 * hour), weekly(30)] }, { label: "Pro", windows: [weekly(5)] }], now);
+  assert.equal(pro.blocked, null, "an account without a 5-hour limit keeps the pool open");
+});
+
+test("heatmap masks: an ordered dither that lights more pixels per level, all of them at the top", async () => {
+  const { bayerMaskUrl, HEAT_DENSITY } = await import("../src/dither.js");
+  const lit = (density) => (decodeURIComponent(bayerMaskUrl(density)).match(/h1v1h-1z/g) ?? []).length;
+  assert.deepEqual(HEAT_DENSITY.map(lit), [16, 22, 36, 50, 64]);
+  assert.equal(lit(0), 0);
+  assert.match(decodeURIComponent(bayerMaskUrl(0.5)), /shape-rendering="crispEdges"/);
 });

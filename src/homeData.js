@@ -1,6 +1,8 @@
 import { CONFIG_LIMITS, STORAGE_KEYS } from "./config.js";
 import { HOME_FEED_ENDPOINT } from "./hosts.js";
 import { profileIncludesProject } from "./sidebar.js";
+import { parseWeather } from "./weather.js";
+import { parseStatus } from "./homeStatus.js";
 
 // t3plus-home.json (server/publish_home.py) -> what the home widgets show.
 // Pure functions, no DOM, so every number on the home page is unit-tested.
@@ -88,6 +90,9 @@ export function parseHomeFeedText(raw) {
       }),
     ),
     claudeSeries: series(d.claudeSeries),
+    // Optional (server/home_extras.py): the Weather and Status cards.
+    weather: parseWeather(d.weather),
+    status: parseStatus(d.status),
   };
 }
 
@@ -178,7 +183,7 @@ const HOUR = 3600000;
  * refill at its reset time. Returns points every 30 minutes and when the pool
  * first runs out.
  */
-export function projectPool({ recorded, left, cap, refills, now, until }) {
+export function projectPool({ recorded, left, cap, refills, now, until, accountStates = null }) {
   const dayAgo = now - 24 * HOUR;
   const recent = recorded.filter((p) => p.t >= dayAgo);
   let drop = 0;
@@ -187,24 +192,143 @@ export function projectPool({ recorded, left, cap, refills, now, until }) {
   const burn = span >= 2 ? drop / span : 0; // percent per hour
   const points = [{ t: now, left }];
   const queue = [...refills].filter((r) => r.at > now && r.at <= until).sort((a, b) => a.at - b.at);
+  const balances = Array.isArray(accountStates)
+    ? accountStates.map((a) => ({ ...a, remaining: Math.max(0, Math.min(a.weight, a.remaining)) }))
+    : null;
   let value = left;
   let runsOutAt = left <= 0 ? now : null;
   const step = HOUR / 2;
+  const total = () => (balances ? balances.reduce((sum, a) => sum + a.remaining, 0) : value);
+  const burnBalances = (amount) => {
+    if (!balances || amount <= 0) return;
+    let available = balances.reduce((sum, a) => sum + a.remaining, 0);
+    if (available <= 0) return;
+    const factor = Math.min(1, amount / available);
+    for (const a of balances) a.remaining *= 1 - factor;
+  };
+  const resetAccount = (refill) => {
+    if (!balances) return false;
+    const account = balances.find((a) => a.id === refill.id);
+    if (!account) return false;
+    account.remaining = account.weight;
+    return true;
+  };
   for (let t = now + step; t <= until; t += step) {
-    value = Math.max(0, value - burn * (step / HOUR));
-    while (queue.length && queue[0].at <= t) value = Math.min(cap, value + queue.shift().amount);
+    if (balances) {
+      burnBalances(burn * (step / HOUR));
+      value = total();
+    } else {
+      value = Math.max(0, value - burn * (step / HOUR));
+    }
+    while (queue.length && queue[0].at <= t) {
+      const refill = queue.shift();
+      if (!resetAccount(refill)) value = Math.min(cap, value + refill.amount);
+      if (balances) value = total();
+    }
     if (value <= 0 && runsOutAt === null) runsOutAt = t;
     points.push({ t, left: value });
   }
   return { points, burn, runsOutAt };
 }
 
-const weeklyRefills = (accounts, weightOf) =>
-  accounts.flatMap((a) => {
+const weeklyStates = (accounts, weightOf) =>
+  accounts.flatMap((a, index) => {
     const weekly = a.windows.find(isWeekly);
-    if (!weekly?.resetsAt || !weekly.usedPercent) return [];
-    return [{ at: Date.parse(weekly.resetsAt), amount: Math.round(weightOf(a) * (weekly.usedPercent / 100)) }];
+    const weight = weightOf(a);
+    if (!weekly || !weight) return [];
+    return [{
+      id: a.id || a.label || `account-${index}`,
+      label: a.label,
+      weight,
+      remaining: weight * (1 - weekly.usedPercent / 100),
+      resetAt: weekly.resetsAt ? Date.parse(weekly.resetsAt) : null,
+    }];
   });
+
+const weeklyRefills = (states) =>
+  states.flatMap((a) => {
+    if (!a.resetAt || a.remaining >= a.weight) return [];
+    return [{ id: a.id, label: a.label, at: a.resetAt, amount: Math.round(a.weight) }];
+  });
+
+/** Resets this close together read as one: they land at about the same time. */
+export const RESET_GROUP_MS = 3 * HOUR;
+
+/**
+ * Weekly resets grouped by time: a reset within RESET_GROUP_MS of a group's
+ * first joins it. Two Max accounts resetting an hour apart are one +1,000%,
+ * not two +500% labels drawn on top of each other.
+ * @returns {Array<{ at: number, until: number, amount: number, parts: Array<{ id, label, at, amount }> }>}
+ */
+export function groupResets(refills, gapMs = RESET_GROUP_MS) {
+  const groups = [];
+  for (const r of [...refills].sort((a, b) => a.at - b.at)) {
+    const last = groups.at(-1);
+    if (last && r.at - last.at <= gapMs) {
+      last.parts.push(r);
+      last.until = r.at;
+      last.amount += r.amount;
+    } else {
+      groups.push({ at: r.at, until: r.at, amount: r.amount, parts: [r] });
+    }
+  }
+  return groups;
+}
+
+const isSession = (w) => !isWeekly(w) && ((w.durationMins ?? 0) > 0 || w.kind === "session");
+
+/**
+ * The 5-hour session limits of a pool's accounts that still have some of
+ * their week (an account whose week is used up cannot run, whatever its
+ * session says). Per account: what is left of its session, when it resets,
+ * and when it runs out at its pace so far this session (null when it lasts
+ * until the reset, or the session has not started).
+ * Summary: `limited` accounts with a session window, `out` of them at their
+ * limit now, `unlimited` usable accounts with no session window (Pro), the
+ * account `next` to hit its limit (or, when every limited account is out and
+ * none is unlimited, the first to come `back`), and `blocked`: when every
+ * usable account is (or, at its pace, will be) at its 5-hour limit at once,
+ * { from, to } until the first comes back; null when one always has room.
+ */
+export function sessionModel(accounts, now) {
+  const rows = [];
+  let unlimited = 0;
+  for (const a of accounts) {
+    const weekly = a.windows.find(isWeekly);
+    if (weekly && weekly.usedPercent >= 100) continue;
+    const session = a.windows.find(isSession);
+    if (!session) {
+      if (weekly) unlimited += 1;
+      continue;
+    }
+    const resetAt = session.resetsAt ? Date.parse(session.resetsAt) : null;
+    const active = resetAt !== null && resetAt > now;
+    const used = active ? session.usedPercent : 0;
+    let outAt = null;
+    if (active && used >= 100) outAt = now;
+    else if (active && used > 0 && session.durationMins) {
+      const elapsed = now - (resetAt - session.durationMins * 60000);
+      if (elapsed >= 10 * 60000) {
+        const at = now + ((100 - used) / used) * elapsed;
+        if (at < resetAt) outAt = Math.round(at);
+      }
+    }
+    rows.push({ label: a.label, left: 100 - used, resetAt: active ? resetAt : null, outAt, out: used >= 100 });
+  }
+  if (!rows.length) return null;
+  const out = rows.filter((r) => r.out);
+  const running = rows.filter((r) => !r.out);
+  // The account to watch: the one that will hit its limit first, else the most used.
+  const next = [...running].sort((a, b) => (a.outAt ?? Infinity) - (b.outAt ?? Infinity) || a.left - b.left)[0] ?? null;
+  const back = out.length ? [...out].sort((a, b) => a.resetAt - b.resetAt)[0] : null;
+  let blocked = null;
+  if (!unlimited && rows.every((r) => r.outAt !== null && r.resetAt !== null)) {
+    const from = Math.max(...rows.map((r) => r.outAt));
+    const to = Math.min(...rows.map((r) => r.resetAt));
+    if (from < to) blocked = { from, to };
+  }
+  return { accounts: rows, limited: rows.length, out: out.length, unlimited, next, back, blocked };
+}
 
 /**
  * One pool for the chart: current left/cap, recorded line, projection, refills.
@@ -222,27 +346,23 @@ export function poolModel(feed, kind, now = Date.now(), { back = 3, ahead = 3 } 
     weightOf = (a) => planWeight(a.plan) * 100;
     recorded = feed.codexSeries;
   } else {
-    accounts = feed.claude.map((c) => ({ label: c.label, plan: c.plan, windows: c.windows }));
+    accounts = feed.claude.map((c) => ({ id: c.id, label: c.label, plan: c.plan, windows: c.windows }));
     if (!accounts.some((a) => a.windows.some(isWeekly))) return null;
     accounts = accounts.filter((a) => a.windows.some(isWeekly));
     // T3 reports both Max tiers as "Claude Max".
     weightOf = (a) => claudeWeight(a.plan) * 100;
     recorded = feed.claudeSeries;
   }
-  let cap = 0;
-  let left = 0;
-  for (const a of accounts) {
-    const w = weightOf(a);
-    const weekly = a.windows.find(isWeekly);
-    cap += w;
-    left += w * (1 - (weekly?.usedPercent ?? 0) / 100);
-  }
+  const states = weeklyStates(accounts, weightOf);
+  const cap = states.reduce((sum, a) => sum + a.weight, 0);
+  const left = states.reduce((sum, a) => sum + a.remaining, 0);
   const from = now - back * 24 * HOUR;
   const until = now + ahead * 24 * HOUR;
-  const refills = weeklyRefills(accounts, weightOf).filter((r) => r.at > now);
+  const refills = weeklyRefills(states).filter((r) => r.at > now);
   const shown = recorded.filter((p) => p.t >= from && p.t <= now);
-  const projection = projectPool({ recorded, left, cap, refills, now, until });
-  const nextRefill = refills.sort((a, b) => a.at - b.at)[0] ?? null;
+  const projection = projectPool({ recorded, left, cap, refills, now, until, accountStates: states });
+  refills.sort((a, b) => a.at - b.at);
+  const resets = groupResets(refills);
   return {
     kind,
     cap: Math.round(cap),
@@ -254,7 +374,10 @@ export function poolModel(feed, kind, now = Date.now(), { back = 3, ahead = 3 } 
     projected: projection.points,
     runsOutAt: projection.runsOutAt,
     refills: refills.filter((r) => r.at <= until),
-    nextRefill,
+    resets: resets.filter((g) => g.at <= until),
+    // The next reset, with any landing right after it (groupResets).
+    nextRefill: resets[0] ?? null,
+    session: sessionModel(accounts, now),
   };
 }
 

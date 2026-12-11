@@ -65,6 +65,48 @@ function homeFeed() {
       return [t, Math.max(0, Math.round(1300 - i * 6 + (i > 90 ? 500 : 0))), 1700];
     }),
     claudeSeries: Array.from({ length: 145 }, (_, i) => [Math.floor(now.getTime() / 1000) - (144 - i) * 1800, Math.round(420 - i * 0.5), 600]),
+    // Weather and status (server/home_extras.py), invented.
+    weather: (() => {
+      const hour = Math.floor(now.getTime() / 3_600_000) * 3600;
+      const midnight = new Date(now);
+      midnight.setHours(0, 0, 0, 0);
+      const d0 = Math.floor(midnight.getTime() / 1000);
+      return {
+        label: "Springfield",
+        unit: "F",
+        utcOffset: -now.getTimezoneOffset() * 60,
+        current: { time: hour, temp: 41.2, feels: 36.4, code: 2, isDay: true, wind: 6, humidity: 60 },
+        hours: Array.from({ length: 13 }, (_, i) => [hour + i * 3600, 41 - i * 0.8, [2, 2, 3, 3, 61, 61, 63, 3, 2, 1, 0, 0, 0][i], i < 4 ? 1 : 0, i * 6]),
+        days: [[d0, 61, 44, 31, 70], [d0 + 86400, 71, 34, 22, 60], [d0 + 2 * 86400, 3, 38, 25, 10], [d0 + 3 * 86400, 0, 47, 30, 0], [d0 + 4 * 86400, 95, 55, 41, 80], [d0 + 5 * 86400, 2, 50, 38, 5]].map((d) => [...d, 0, 0]),
+        fetchedAt: iso(0),
+      };
+    })(),
+    status: {
+      checkedAt: iso(0),
+      devices: {
+        running: true,
+        list: [
+          { name: "build-box", os: "windows", online: true, lastSeen: null, self: true },
+          { name: "Laptop", os: "macOS", online: true, lastSeen: null, self: false },
+          { name: "Phone", os: "iOS", online: true, lastSeen: null, self: false },
+          { name: "studio-mac", os: "macOS", online: true, lastSeen: null, self: false },
+          { name: "Tablet", os: "iOS", online: false, lastSeen: iso(-26), self: false },
+          { name: "nas", os: "linux", online: false, lastSeen: iso(-3), self: false },
+        ],
+      },
+      services: [
+        { id: "t3", label: "T3", up: true, ms: 1 },
+        { id: "gateway", label: "Gateway", up: true, ms: 1 },
+        { id: "quota", label: "Quota", up: true, ms: 2 },
+        { id: "limits", label: "Limits", up: true, ms: 1 },
+        { id: "tasks", label: "Tasks", up: true, ms: 3 },
+        { id: "approvals", label: "Approvals", up: false, ms: null },
+        { id: "photos", label: "Photos", up: true, ms: 84 },
+        { id: "finance", label: "Finance", up: true, ms: 2 },
+        { id: "notes", label: "Notes", up: true, ms: 1 },
+        { id: "feeds", label: "Feeds", up: true, ms: null },
+      ],
+    },
     // An activity source: AI tokens per day, as {day: [total, {provider: tokens}]}.
     aiActivity: Object.fromEntries(Array.from({ length: 140 }, (_, i) => {
       const d = new Date(now);
@@ -78,7 +120,9 @@ function homeFeed() {
 
 // Three marked bot rows; shape and color as a user would set them in Settings.
 const bots = JSON.parse(withAssistantIds(JSON.stringify({ "env1:bot1": { shape: "circle", color: "blue" }, "env2:bot2": { shape: "triangle", color: "orange" }, "env2:bot3": { shape: "hexagon", color: "purple" }, "env2:bot4": { shape: "circle", color: "pink" }, "env2:bot5": { shape: "square", color: "teal" } })));
-// Latest message per bot, as server/publish_bot_feed.py publishes it.
+// Latest message per bot, as server/publish_bot_feed.py publishes it, with
+// schedule metadata for the routines (next and last run, paused).
+const hoursFromNow = (h) => new Date(Date.now() + h * 3_600_000).toISOString();
 const feed = withAssistantIds(JSON.stringify({
   version: 1,
   bots: {
@@ -87,6 +131,10 @@ const feed = withAssistantIds(JSON.stringify({
     bot3: { role: "user", text: "archive anything older than a week", model: "Sonnet 5.5", computer: "build-box" },
     bot4: { role: "assistant", text: "3 upgrades ready. Approve the 2 major bumps to open PRs." },
     bot5: { role: "assistant", text: "Queued: waiting for the 2 sub-threads to finish." },
+    // Scheduled threads without the marker: routines under their own titles, on
+    // the feed's machine (env1). The other bots run on env2, which this feed does not describe.
+    a2: { routine: true, title: "Add request metrics", projectId: "p-api", nextRunAt: hoursFromNow(2), lastRun: "ok" },
+    g1: { routine: true, title: "Sidebar redesign review", projectId: "p-github", nextRunAt: hoursFromNow(20), lastRun: "failed" },
   },
   // The bot's project's active threads (Assistant group): sub-thread counts, and
   // "Book the team offsite venue", which sits in T3's collapsed Working shelf
@@ -99,6 +147,7 @@ const feed = withAssistantIds(JSON.stringify({
     o3: { title: "Worker: check tomorrow's calendar", projectId: "p-ops", status: "idle" },
     o2: { title: "Compare two hosting plans", projectId: "p-ops", status: "idle" },
     o6: { title: "Pick a venue for the reunion", projectId: "p-ops", status: "idle" },
+    o7: { title: "Triage the open issues", projectId: "p-ops", status: "idle", children: 2 },
   },
 }));
 
@@ -116,6 +165,8 @@ const scenarios = {
   "3c-glow-spectrum": { path: "/env1/a1", seed: settings({ background: true, mode: "half-circle", intensity: 65, ditherStyle: "spectrum" }), config, bots },
   // New-thread page: dithered glow around the composer and the home widgets below it.
   "7-new-thread-home": { path: "/draft/new1", seed: settings({ background: true, mode: "half-circle", intensity: 60 }), config, bots, home: true },
+  // Taller, so the Weather and Status cards under the first four show.
+  "7b-new-thread-home-tall": { path: "/draft/new1", seed: settings({ background: true, mode: "half-circle", intensity: 60 }), config, bots, home: true, height: 1500 },
   "4-composer-image-glass": { path: "/env1/a1", seed: settings({ background: true, mode: "image", intensity: 60, imageSource: "sample" }), config, bots },
   // Server t3plus.json unreachable: only All plus the tiny "!" diagnostic.
   "5-config-unavailable": { path: "/env1/a1", seed: settings(), bots },
@@ -130,11 +181,15 @@ const scenarios = {
   "9b-assistant-group-collapsed": { path: "/env1/a1", seed: { ...settings(), sidebar: { profiles: true, bots: true, titleFirst: true } }, config, bots, group: true, groupView: { assistant: false } },
   "6-settings-appearance": { path: "/settings/appearance", seed: settings({ background: true, mode: "half-circle" }), config, bots, height: 2100 },
   // T3-shaped browser surface with the t3+ compact/expanded presentation.
+  // docs/floating-preview-{compact,expanded}.png are copies of these two.
+  "10-floating-browser-preview-compact": { path: "/env1/preview-lab", seed: settings(), preview: "compact" },
   "10-floating-browser-preview-expanded": { path: "/env1/preview-lab", seed: settings(), preview: "expanded" },
 };
 
 try {
   for (const [name, s] of Object.entries(scenarios)) {
+    // ONLY=7b renders just the scenarios whose name contains it.
+    if (process.env.ONLY && !name.includes(process.env.ONLY)) continue;
     const query = new URLSearchParams();
     query.set("seed", JSON.stringify(s.seed));
     if (s.config) query.set("config", s.config);

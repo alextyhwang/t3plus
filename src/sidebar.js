@@ -108,7 +108,8 @@ export function scanSidebar(inner) {
  */
 function readRowTitle(row) {
   const srOnly = row.querySelector(".sr-only:not([role])");
-  const visibleTitles = [...row.querySelectorAll('span[aria-hidden="true"]')]
+  // Since 2026-11, T3 renders only the visible span (dir="ltr", no aria-hidden).
+  const visibleTitles = [...row.querySelectorAll('span[aria-hidden="true"], span[dir]')]
     .filter((span) => span.childElementCount === 0 && span.textContent?.trim());
   // T3 normally supplies an exact sr-only title. During a row transition, or
   // after a sidebar markup change, that copy can be absent for a check cycle;
@@ -133,6 +134,12 @@ function projectAliases(value) {
   const normalized = value.trim().replaceAll("\\", "/").replace(/\/$/, "").toLowerCase();
   if (!normalized) return [];
   return [normalized, normalized.split("/").at(-1)];
+}
+
+/** True when two project names (folder key, label or workspace root) name the same project. */
+export function projectMatches(a, b) {
+  const aliases = projectAliases(a);
+  return projectAliases(b).some((alias) => aliases.includes(alias));
 }
 
 function projectMatchesAny(value, candidates) {

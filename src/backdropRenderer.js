@@ -19,6 +19,7 @@ import { imageScrim } from "./gradient.js";
 //   --t3plus-dither-w / -h          the sprite's CSS size
 //   --t3plus-wide-image / -w / -h   the wider sprite shown on the new-thread page
 //   --t3plus-glow-x / -y            the glow center in the pane
+//   --t3plus-glow-y-wide            its height on the new-thread page (wide sprite)
 //   data-t3plus-glow-wide           present while the wide sprite is the one shown
 
 /** How much wider the glow spreads on the new-thread page than in a thread. */
@@ -35,7 +36,12 @@ export function ditherGrid(width, height, dpr, cellCss = DITHER_CELL_CSS.medium)
   return { cell, cols: Math.ceil(width / cell), rows: Math.ceil(height / cell) };
 }
 
-export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
+/**
+ * @param {{ win: Window, doc: Document, delayMs?: number,
+ *   glowCache?: ReturnType<typeof import("./artCache.js").createGlowCache> | null }} options
+ *   glowCache: rendered glow sprites kept across page loads, by render key
+ */
+export function createBackdropRenderer({ win, doc, delayMs = 120, glowCache = null }) {
   const root = doc.documentElement;
   let lastKey = null;
   let scheduledKey = null;
@@ -71,32 +77,67 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
       return null;
     }
   }
-  // Resolving a theme color needs a probe element and a style recalc, so the
-  // answer is kept until the theme can have changed: a new class or theme
-  // attribute on <html>, or after a few seconds (T3 themes set CSS variables).
-  const colorCache = new Map(); // expr -> { stamp, at, value }
-  const COLOR_TTL_MS = 3000;
+  // A theme color, "var(--name, fallback)", is the variable's computed value
+  // on the pane, which toRgb then paints. Reading it changes nothing in the
+  // page. It used to come from a probe <span> added to the pane and removed
+  // again: two DOM changes inside T3's chat on most checks, each a style
+  // recalc that T3's own :has() rules spread through the chat (~20 ms each).
+  // Values a canvas may not resolve on its own (light-dark(), currentColor,
+  // a nested var()) still go through a probe, once per distinct value.
+  const VAR_COLOR = /^var\(\s*(--[\w-]+)\s*(?:,\s*(.+))?\)$/;
+  const NEEDS_PROBE = /light-dark\(|currentcolor|var\(/i;
+  const probed = new Map(); // value and scheme -> resolved color
+  // getComputedStyle forces a style recalc when anything is pending, and the
+  // checks run right after T3 changes the page: the variable is read again
+  // only once the theme can have changed (T3's classes, theme attributes or
+  // own inline variables on <html>), or after a while for stylesheet themes.
+  const themeRead = new Map(); // expr -> { stamp, at, value }
+  const THEME_TTL_MS = 10_000;
+  function themeStamp() {
+    let inline = "";
+    for (let i = 0; i < root.style.length; i += 1) {
+      const name = root.style[i];
+      if (!name.startsWith("--t3plus-")) inline += `${name}:${root.style.getPropertyValue(name)};`;
+    }
+    return `${root.className}|${root.getAttribute("data-theme")}|${root.getAttribute("data-theme-id")}|${inline}`;
+  }
   function computedColor(expr, el) {
-    const stamp = `${root.className}|${root.getAttribute("data-theme") ?? ""}|${root.style.colorScheme}`;
+    const stamp = themeStamp();
     const at = win.performance?.now?.() ?? Date.now();
-    const hit = colorCache.get(expr);
-    if (hit && hit.stamp === stamp && at - hit.at < COLOR_TTL_MS) return hit.value;
-    const probe = doc.createElement("span");
-    probe.style.cssText = `position:absolute;width:0;height:0;overflow:hidden;color:${expr}`;
-    (el ?? doc.body ?? root).append(probe);
-    const value = win.getComputedStyle(probe).color;
-    probe.remove();
-    colorCache.set(expr, { stamp, at, value });
+    const hit = themeRead.get(expr);
+    if (hit && hit.stamp === stamp && at - hit.at < THEME_TTL_MS) return hit.value;
+    const value = readColor(expr, el);
+    themeRead.set(expr, { stamp, at, value });
     return value;
+  }
+  function readColor(expr, el) {
+    const parts = VAR_COLOR.exec(expr);
+    if (!parts) return expr;
+    const value = win.getComputedStyle(el ?? root).getPropertyValue?.(parts[1])?.trim() || parts[2] || expr;
+    if (!NEEDS_PROBE.test(value)) return value;
+    // light-dark() follows the page's scheme, which T3 sets with a class on <html>.
+    const key = `${value}|${root.className}|${root.style.colorScheme}`;
+    if (probed.has(key)) return probed.get(key);
+    const probe = doc.createElement("span");
+    probe.style.cssText = `position:absolute;width:0;height:0;overflow:hidden;color:${value}`;
+    (el ?? doc.body ?? root).append(probe);
+    const resolved = win.getComputedStyle(probe).color;
+    probe.remove();
+    if (probed.size > 16) probed.clear();
+    probed.set(key, resolved);
+    return resolved;
   }
 
   // Update the shared center immediately, including on remounted panes.
   const setVar = (name, value) => {
     if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
   };
-  function placeGlow(x, y) {
+  // The thread and the new-thread page each keep their own height, so
+  // switching between them changes no variable: every element inherits these,
+  // and a changed value restyled the whole page on each switch.
+  function placeGlow(x, y, wide) {
     setVar("--t3plus-glow-x", x);
-    setVar("--t3plus-glow-y", y);
+    setVar(wide ? "--t3plus-glow-y-wide" : "--t3plus-glow-y", y);
   }
 
   function clear() {
@@ -107,7 +148,7 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
     scheduledKey = null;
     root.removeAttribute("data-t3plus-dithered");
     root.removeAttribute("data-t3plus-glow-wide");
-    for (const name of ["--t3plus-dither-image", "--t3plus-dither-size", "--t3plus-dither-w", "--t3plus-dither-h", "--t3plus-wide-image", "--t3plus-wide-w", "--t3plus-wide-h", "--t3plus-glow-x", "--t3plus-glow-y"]) {
+    for (const name of ["--t3plus-dither-image", "--t3plus-dither-size", "--t3plus-dither-w", "--t3plus-dither-h", "--t3plus-wide-image", "--t3plus-wide-w", "--t3plus-wide-h", "--t3plus-glow-x", "--t3plus-glow-y", "--t3plus-glow-y-wide"]) {
       root.style.removeProperty(name);
     }
     if (url) win.URL.revokeObjectURL(url);
@@ -172,11 +213,16 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
     return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
   }
 
-  async function render(job, gen) {
+  async function render(job, gen, key) {
     if (job.mode === "half-circle") {
+      // The same render key drew these sprites on an earlier page load.
+      const stored = await glowCache?.get(key);
+      if (stored || gen !== generation) return stored ?? null;
       // Both sprites at once, so switching pages never waits on a render.
       const [near, wide] = await Promise.all([glowBlob(job, job.cols, job.rows), glowBlob(job, job.wideCols, job.wideRows)]);
-      return near && wide ? { near, wide } : null;
+      if (!near || !wide) return null;
+      glowCache?.put(key, { near, wide });
+      return { near, wide };
     }
     const canvas = doc.createElement("canvas");
     canvas.width = job.cols;
@@ -197,7 +243,7 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
   function run(job, key) {
     timer = null;
     const gen = (generation += 1);
-    render(job, gen)
+    render(job, gen, key)
       .then((blobs) => {
         if (!blobs || gen !== generation) return;
         const old = [url, wideUrl];
@@ -234,10 +280,15 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
    *   center across the host); cy, when set, centers the glow vertically there (new-thread page).
    */
   function update({ mode, settings, imageSrc, host, cx, cy = null, wide = false }) {
-    if (!mode || !host || typeof host.getBoundingClientRect !== "function") {
+    if (!mode) {
       if (lastKey || scheduledKey) clear();
       return;
     }
+    // No pane for a moment (T3 swaps it during a route change): keep what is
+    // shown. Clearing removed a dozen variables from <html> and the next check
+    // set them again, two whole-page restyles per thread switch. CSS draws
+    // the glow only on a pane, so nothing shows meanwhile.
+    if (!host || typeof host.getBoundingClientRect !== "function") return;
     const rect = host.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return; // not laid out: keep what is shown
     const dpr = win.devicePixelRatio || 1;
@@ -262,7 +313,7 @@ export function createBackdropRenderer({ win, doc, delayMs = 120 }) {
       job = { mode, style, cell, ...near, wideCols, wideRows, sprite };
       // Snap the center to the cell grid's device pixels.
       const snap = (v) => `${(Math.round(v * dpr) / dpr).toFixed(2)}px`;
-      placeGlow(snap(cx * rect.width), snap((cy ?? 1 + GLOW_SHAPE.drop) * rect.height));
+      placeGlow(snap(cx * rect.width), snap((cy ?? 1 + GLOW_SHAPE.drop) * rect.height), wide);
       if (root.hasAttribute("data-t3plus-glow-wide") !== wide) root.toggleAttribute("data-t3plus-glow-wide", wide);
     } else {
       const { cell, cols, rows } = ditherGrid(rect.width, rect.height, dpr, cellCss);

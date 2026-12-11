@@ -8,11 +8,3 @@ export const ASSISTANT_GROUP = Object.freeze({
   projectId: "p-ops",
   skipTitlePrefixes: Object.freeze(["Worker:"]),
 });
-export const IMMICH = Object.freeze({
-  environmentId: "env-photos",
-  projectId: "p-photos",
-  feedEndpoint: `${FEED_BASE}t3plus-immich.json`,
-  imageEndpoint: "https://photos.example.test/api/assets",
-  libraryUrl: "https://photos.example.test/photos",
-  maxPhotos: 4,
-});

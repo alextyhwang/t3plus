@@ -139,17 +139,20 @@
 - [x] Bot workload summaries and next scheduled update; wallpapers; floating browser
       preview modes; optional Tasks, Calendar and Immich in new-thread details.
 
+**v0.24**:
+
+- [x] Assistant group (`ASSISTANT_GROUP` in `src/personal.js`): the project's own row
+      opens its new-thread page, its threads sit under it, and routines listed in
+      `t3plus.json` get a Routines section (`docs/assistant-group.md`).
+- [x] Title-first rows by default, on T3 Latest and Nightly; project profiles from the
+      folder menu; Weather and Status home cards; Tasks filters, Dismiss, Tomorrow and
+      Work on this.
+- [x] Performance passes on the real client: Settings panel drawn only on screen, one CPU
+      canvas for bot faces, faces and glow kept across loads, no `:has()` outside the
+      row layout, and nothing restyled page-wide on a thread switch.
+
 **Next (unreleased)**:
 
-- [x] Assistant group (`ASSISTANT_GROUP` in `src/personal.js`): bots on top (no
-      header), the router bot with its project's inbox threads under it (one line,
-      sub-thread counts), then every other bot; T3's inbox follows directly, with no
-      header (the Normal header was removed in 0.18.4); T3's Working / Snoozed /
-      Settled keep their threads, marked with the router bot's name. Worker threads
-      (configured title prefixes) stay in the inbox. T3's rows are ordered with CSS
-      `order`; the bot is drawn from the feed only when T3 renders no row.
-- [x] Performance pass on the real client: Settings panel drawn only on screen, one CPU
-      canvas for bot faces, dither charts repaint only on pixel-size changes.
 - [ ] Maybe: animate the glow center on the glow layers instead of `<html>` (each frame
       of its 150 ms slide restyles the page); costs the slide on a pane T3 remounts.
 

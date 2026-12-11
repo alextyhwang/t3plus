@@ -89,5 +89,6 @@ scripts cannot choose URLs or methods.
 Fixture tests cover source normalization, DST and exclusive all-day dates, identity,
 close/reopen and late responses, hidden refresh, stale/sign-in states and worker
 credential separation. Real authenticated evidence requires the packaged worker
-receiving a real 200 response and its normalized rows rendering in actual T3. Fixtures, signed-out 401s and a successful source
+receiving a real 200 response and its normalized rows rendering in actual T3
+(`tools/liveCalendar.mjs`). Fixtures, signed-out 401s and a successful source
 login are separate evidence.

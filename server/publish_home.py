@@ -28,6 +28,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import feedconfig
+import home_extras
 
 ROOT = feedconfig.T3_HOME
 USERDATA = feedconfig.USERDATA
@@ -345,6 +346,16 @@ def claude_series(history, claude):
     weights = {c["id"]: claude_weight(c.get("plan")) * 100 for c in claude}
     points = []
     for h in history:
+        # Recovered feed snapshots can contain only the original aggregate.
+        # Keep its measured capacity rather than assigning it to a fake account
+        # or recalculating old plan weights from today's provider identities.
+        pool = h.get("claudePool")
+        if (isinstance(pool, list) and len(pool) == 2
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in pool)
+                and 0 <= pool[0] <= pool[1] <= 10000 and pool[1] > 0):
+            t = int(datetime.fromisoformat(h["t"]).timestamp())
+            points.append([t, round(pool[0]), round(pool[1])])
+            continue
         used = h.get("claudeWeekUsed")
         if not used:
             continue
@@ -459,31 +470,49 @@ def fetch_ai_activity():
     return out
 
 
+def read_limit_history():
+    """Load the archive or its recovery copy; never silently reset damaged data."""
+    damaged = False
+    for path in (HISTORY, HISTORY.with_suffix(HISTORY.suffix + ".bak")):
+        try:
+            history = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(history, list):
+                raise ValueError("limit history must be a list")
+            for row in history:
+                if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+                    raise ValueError("invalid limit history row")
+                stamp = datetime.fromisoformat(row["t"])
+                if stamp.tzinfo is None:
+                    raise ValueError("limit history timestamp needs a time zone")
+            return history
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError):
+            damaged = True
+    if damaged:
+        raise RuntimeError("Claude limit history and recovery copy are unreadable; preserved for recovery")
+    return []
+
+
 def update_history(claude, now_iso):
-    """Appends this run's Claude weekly usage to the local archive and returns
-    the archive thinned for claude_series."""
-    try:
-        history = json.loads(HISTORY.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        history = []
+    """Persist Claude weekly usage without losing earlier samples on interruption."""
+    history = read_limit_history()
     entry = {"t": now_iso}
     for c in claude:
         weekly = next((w for w in c["windows"] if (w["durationMins"] or 0) >= 1440), None)
         if weekly:
             entry.setdefault("claudeWeekUsed", {})[c["id"]] = weekly["usedPercent"]
-    history = [h for h in history if isinstance(h, dict) and isinstance(h.get("t"), str)] + [entry]
+    history = history + [entry]
     HISTORY.parent.mkdir(parents=True, exist_ok=True)
-    HISTORY.write_text(json.dumps(history), encoding="utf-8")
+    # Publish the recovery copy first: either completed file can survive a
+    # shutdown, and a failed save never truncates the previous archive.
+    write_atomic(HISTORY.with_suffix(HISTORY.suffix + ".bak"), history)
+    write_atomic(HISTORY, history)
     # At most one point per 10 minutes keeps the series small.
     thinned, last, old_days = [], None, set()
     recent_cutoff = datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)
     for h in history:
-        try:
-            t = datetime.fromisoformat(h["t"])
-        except ValueError:
-            continue
-        # Keep the recent chart smooth; compact older history to one sample
-        # per day while retaining every day and every provider identity.
+        t = datetime.fromisoformat(h["t"])
         day = t.astimezone().date().isoformat()
         keep_old = t < recent_cutoff and day not in old_days
         if keep_old:
@@ -496,10 +525,17 @@ def update_history(claude, now_iso):
 
 def write_atomic(path, data):
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".t3plus-home-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, path)
-
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
 
 def main():
     parser = argparse.ArgumentParser()
@@ -528,6 +564,14 @@ def main():
         "claudeSeries": claude_series(history, lim["claude"]),
         "aiActivity": ai_activity(published_spend),
     }
+    # Weather and system status (home_extras.py) never stop the rest of the feed.
+    for key, read in (("weather", home_extras.weather), ("status", home_extras.status)):
+        try:
+            value = read()
+        except Exception:
+            value = None
+        if value:
+            data[key] = value
     if args.print:
         print(json.dumps(data, ensure_ascii=False)[:4000])
         return 0

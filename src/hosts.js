@@ -2,7 +2,7 @@
 // fetches only these; manifest.json must grant their origins (checked by
 // test/manifest.test.js). An empty base leaves its endpoints empty, and t3+
 // makes no request for them.
-import { FEED_BASE, IMMICH, TASKS_BASE } from "./personal.js";
+import { FEED_BASE, TASKS_BASE } from "./personal.js";
 
 const under = (base, path) => (base ? `${base}${path}` : "");
 
@@ -17,5 +17,5 @@ export const TASKS_SESSION_ENDPOINT = under(TASKS_BASE, "api/tasks/session");
 export const TASKS_PAGE_ENDPOINT = under(TASKS_BASE, "tasks");
 export const CALENDAR_AGENDA_ENDPOINT = under(TASKS_BASE, "api/tasks/calendar/agenda");
 
-/** The anonymous feeds the worker's fetch bridge serves. Task, calendar and photo calls have their own bridges. */
-export const FETCH_ENDPOINTS = Object.freeze([CONFIG_ENDPOINT, BOT_FEED_ENDPOINT, HOME_FEED_ENDPOINT, IMMICH.feedEndpoint].filter(Boolean));
+/** The anonymous feeds the worker's fetch bridge serves. Task and calendar calls have their own bridges. */
+export const FETCH_ENDPOINTS = Object.freeze([CONFIG_ENDPOINT, BOT_FEED_ENDPOINT, HOME_FEED_ENDPOINT].filter(Boolean));

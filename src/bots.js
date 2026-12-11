@@ -14,11 +14,12 @@ import { syncAttr } from "./dom.js";
 import { createKeyStore, subscribeKey } from "./storage.js";
 import { THREAD_KEY } from "./threadKey.js";
 
-// Bot/orchestrator threads: top-level thread rows whose title carries the
-// exact marker token (default [[t3plus:bot:v1]]) as its first or last
-// whitespace-separated word. No substring or zero-width matching. t3+ never
-// renames, pins or reorders threads: the user applies the marker and T3's
-// native pin through T3 itself.
+// Bot threads: top-level thread rows whose title carries the exact marker
+// token (default [[t3plus:bot:v1]]) as its first or last whitespace-separated
+// word, plus the threads the bot feed lists as routines (routine: true: those
+// named in t3plus.json's `routines`), which keep their title as their name. No substring or zero-width matching.
+// t3+ never renames, pins or reorders threads: the user applies the marker
+// and T3's native pin through T3 itself.
 
 /**
  * @returns {{ label: string } | null} label = the title without the marker token.
@@ -91,7 +92,10 @@ export function isTopLevelThread(thread) {
   return !parent || parent.startsWith(SIDEBAR_ROW_PREFIX.folder) || parent.startsWith(SIDEBAR_ROW_PREFIX.shelf);
 }
 
-export function classifyBots(scan, marker) {
+/**
+ * @param {(key: string) => string | boolean} [isRoutine] unmarked routines and their names (botFeed.js routineMatcher)
+ */
+export function classifyBots(scan, marker, isRoutine = () => false) {
   const childCounts = new Map();
   for (const thread of scan.threads) {
     if (thread.parent) childCounts.set(thread.parent, (childCounts.get(thread.parent) ?? 0) + 1);
@@ -99,7 +103,9 @@ export function classifyBots(scan, marker) {
   const bots = [];
   for (const thread of scan.threads) {
     if (!isTopLevelThread(thread)) continue;
-    const parsed = parseBotTitle(thread.title, marker);
+    // A routine without the marker is named after its schedule (or its title).
+    const routine = isRoutine(thread.key);
+    const parsed = parseBotTitle(thread.title, marker) ?? (routine ? { label: typeof routine === "string" ? routine : thread.title.trim() } : null);
     if (!parsed) continue;
     bots.push({
       key: thread.key,
@@ -114,15 +120,13 @@ export function classifyBots(scan, marker) {
 
 /**
  * classifyBots with the configured marker, or with the built-in marker when
- * the configured one matches no row (see markersToTry).
- * @returns {{ bots: ReturnType<typeof classifyBots>, marker: string }} marker: the one that produced `bots`
+ * the configured one matches no row (see markersToTry). Routines without a
+ * marker never decide which marker wins.
+ * @returns {{ bots: ReturnType<typeof classifyBots>, marker: string }} marker: the one that matched marked rows
  */
-export function classifyBotsWithFallback(scan, marker) {
-  for (const m of markersToTry(marker)) {
-    const bots = classifyBots(scan, m);
-    if (bots.length) return { bots, marker: m };
-  }
-  return { bots: [], marker };
+export function classifyBotsWithFallback(scan, marker, isRoutine = () => false) {
+  const matched = markersToTry(marker).find((m) => classifyBots(scan, m).length) ?? marker;
+  return { bots: classifyBots(scan, matched, isRoutine), marker: matched };
 }
 
 // Per-bot presentation, kept locally: a shape and a color. The color's gradient is fixed.
@@ -194,14 +198,21 @@ export function createBotStore(area, changedEvent) {
 }
 
 /**
- * Display values for one bot: name, shape, color and the CSS values that draw
- * its avatar. The face follows bot.status (closed eyes when idle, animated
- * when working, ...); without a status it is the neutral open-eyed face.
+ * A sidebar face's mood for a row status: the working face (animated) while
+ * the thread runs or waits on its sub-threads, else the still, open-eyed face.
+ * T3's status icon and the row's second line say every other state
+ * (docs/assistant-group.md).
  */
-export function resolveBotPresentation(bot, prefs) {
+export function botMood(status) {
+  return status === "working" || status === "waiting" ? "working" : "awake";
+}
+
+/**
+ * Display values for one bot: name, shape, color and the CSS values that draw
+ * its avatar in `mood` (botMood for sidebar rows).
+ */
+export function resolveBotPresentation(bot, prefs, mood = "awake") {
   const p = normalizeBotPrefs(prefs, bot.key);
-  // Every row and feed status is also a botArt mood; no status = the neutral face.
-  const mood = bot.status ?? "awake";
   const art = botArt(p.color, p.shape, mood);
   return {
     label: bot.titleLabel || "Bot",
@@ -300,6 +311,25 @@ export function botTitleLine(row) {
   return row.querySelector(`[${T3PLUS.botTitleLineAttr}]`);
 }
 
+/**
+ * T3's state classes on a bot's (hidden) title, as words for the row's
+ * data-t3plus-bot-tone, which content.css styles the shown name from. CSS
+ * read them with :has() before, which cost T3 a much larger restyle on every
+ * thread switch.
+ */
+const TITLE_TONES = [
+  ["font-normal", "normal"],
+  ["text-foreground/75", "fg75"],
+  ["text-foreground/95", "fg95"],
+  ["text-muted-foreground", "muted"],
+  ["text-secondary-label", "secondary"],
+  ["text-secondary-label/70", "secondary70"],
+];
+export function botTitleTone(titleEl) {
+  const tones = titleEl ? TITLE_TONES.filter(([name]) => titleEl.classList?.contains(name)).map(([, tone]) => tone) : [];
+  return tones.length ? tones.join(" ") : null;
+}
+
 function clearBotLayout(row) {
   const selector = LAYOUT_ATTRS.map((name) => `[${name}]`).join(", ");
   for (const el of row.querySelectorAll(selector)) for (const name of LAYOUT_ATTRS) el.removeAttribute(name);
@@ -320,9 +350,10 @@ export function decorateBotRows(doc, scan, bots, prefsByKey, previewFor = () => 
   for (const bot of bots) {
     const { row, titleEl } = bot.thread;
     botRows.add(row);
-    const view = resolveBotPresentation(bot, prefsByKey[bot.key]);
+    const view = resolveBotPresentation(bot, prefsByKey[bot.key], botMood(bot.status));
     const preview = ownedSecondLine.has(bot.key) ? "" : previewFor(bot.key);
     syncAttr(row, T3PLUS.botAttr, bot.status);
+    syncAttr(row, T3PLUS.botToneAttr, botTitleTone(titleEl));
     syncAttr(row, "aria-description", preview ? `t3+ bot: ${view.label}. ${preview}` : `t3+ bot: ${view.label}`);
     markBotLayout(row, titleEl, view.label);
 
@@ -346,6 +377,7 @@ export function decorateBotRows(doc, scan, bots, prefsByKey, previewFor = () => 
 
 function undecorateBotRow(row) {
   row.removeAttribute(T3PLUS.botAttr);
+  row.removeAttribute(T3PLUS.botToneAttr);
   row.removeAttribute("aria-description");
   if (row.getAttribute("style") === "") row.removeAttribute("style");
   clearBotLayout(row);

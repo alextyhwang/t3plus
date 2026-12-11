@@ -23,22 +23,24 @@ T3 changes often, so an update can break part of it until it's fixed here.
   of the pane when you open a thread.
 - Usage widgets under the new-thread composer show your Codex and Claude weekly pools
   with a projection to the next reset, a tokens-per-day heatmap, and T3's usage and spend
-  chart, all drawn in the same pixel style. The current provider's pool also appears in
-  T3's thread details panel.
+  chart, all drawn in the same pixel style, plus optional Weather and Status cards. The
+  current provider's pool also appears in T3's thread details panel.
 - Add `[[t3plus:bot:v1]]` to a thread's title and it shows up like a chat contact:
   a pixel face that reacts to the thread's status, a clean name, and what it's doing
   (approvals and questions first, then running work) or its next scheduled update.
+  Scheduled threads you list as routines get the same treatment under a Routines header.
 - Profile tabs (All, Work, Personal and so on) above the thread list hide the rows
-  outside the selected profile.
-- An optional Assistant group puts your bots on top of the thread list, with one router
-  bot's threads folded under it. See [docs/assistant-group.md](docs/assistant-group.md).
+  outside the selected profile. Right-click a project folder to move it to a profile.
+- An optional Assistant group gives one project its own row at the top of the thread
+  list, which opens its new-thread page, with the project's threads under it. See
+  [docs/assistant-group.md](docs/assistant-group.md).
 - A floating browser preview sits below thread details and can expand into the upper
   chat column. See [docs/floating-preview.md](docs/floating-preview.md).
 - In screenshot mode (Alt+Shift+D), thread titles, projects, branches, machines,
   profiles, bots and message text turn into believable stand-ins, while widgets, icons and
   times stay real. Press the shortcut again and everything comes back. Only the visible text
   changes, so T3's data is never touched.
-- There's also an optional title-first layout for thread rows, a compact sidebar
+- Thread rows show the title first (optional), and there's a compact sidebar
   header, and a t3+ page in T3's Settings with a live preview (the toolbar icon opens it).
 
 ![A thread in screenshot mode, with the Claude pool in the thread details panel](docs/images/thread.png)

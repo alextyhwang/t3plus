@@ -63,12 +63,18 @@ test("reset restores defaults and subscribe reports saves from another tab", asy
   assert.deepEqual(await tabB.load(), { ...defaultSettings(), composerGradient: { ...defaultSettings().composerGradient, mode: "image" } });
 });
 
+test("Title first: on for settings before v3, the saved choice from v3", () => {
+  assert.equal(normalizeSettings({ version: 2, sidebar: { titleFirst: false } }).sidebar.titleFirst, true);
+  assert.equal(normalizeSettings({ version: 3, sidebar: { titleFirst: false } }).sidebar.titleFirst, false);
+  assert.equal(normalizeSettings({ version: 3, sidebar: {} }).sidebar.titleFirst, true);
+});
+
 test("v1 settings (composerGradient only) upgrade with glass and sidebar defaults", () => {
   const v1 = { version: 1, composerGradient: { enabled: true, mode: "image", accent: "#112233", intensity: 40, imageSource: "upload" } };
   const result = normalizeSettings(v1);
-  assert.equal(result.version, 2);
+  assert.equal(result.version, 3);
   assert.deepEqual(result.composerGradient, { ...v1.composerGradient, dither: true, ditherSize: "medium", ditherStyle: "bayer" });
   assert.deepEqual(result.glass, { enabled: true, strength: 85 });
-  assert.deepEqual(result.sidebar, { profiles: true, bots: true, compactHeader: true, titleFirst: false });
+  assert.deepEqual(result.sidebar, { profiles: true, bots: true, compactHeader: true, titleFirst: true });
   assert.deepEqual(normalizeSettings({ glass: { enabled: "no", strength: 400 } }).glass, { enabled: true, strength: 100 });
 });

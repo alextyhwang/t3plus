@@ -208,7 +208,11 @@ test("wallpaper selection feeds the same asset to CSS and dither, persists and r
       assert.equal(storage.area.data.get(STORAGE_KEYS.settings).composerGradient.imageSource, id);
       assert.equal(storage.area.data.has(STORAGE_KEYS.image), false, "bundled assets never enter upload storage");
       assert.equal(panelIn(dom.window.document).querySelectorAll('.t3plus-wallpapers input:checked').length, 1);
+      // The checked look comes from an attribute on the label (CSS has no :has()).
+      assert.deepEqual([...panelIn(dom.window.document).querySelectorAll(".t3plus-wallpaper[data-checked] input")].map((el) => el.value), [id]);
     }
+    const mode = panelIn(dom.window.document).querySelector('.t3plus-segment input[value="image"]').closest("label");
+    assert.equal(mode.hasAttribute("data-checked"), true, "segments too, after a programmatic update");
   } finally {
     app.stop();
     second.stop();

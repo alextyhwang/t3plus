@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createTasksView } from "../src/taskWidgets.js";
 import { createTasksFeed, parseTasksBoardText, TasksRequestError } from "../src/tasks.js";
 import { openTasksSignIn } from "../src/background.js";
+import { T3PLUS } from "../src/config.js";
 import { createApp, createDom, settle } from "./helpers.js";
 
 const GROUP = { botThreadId: "assistant", projectId: "assistant-project" };
@@ -110,15 +111,16 @@ test("tasks are hidden without a confirmed environment or for the same bot id in
   }
 });
 
-test("saved conversations never show or fetch tasks, including Assistant and its project threads", async () => {
+test("saved Assistant project threads show tasks, while other conversations stay untouched", async () => {
   for (const thread of ["assistant", "child", "other"]) {
     let calls = 0;
     const { doc, app } = setup({path: `/env1/${thread}`, html: details.replace("details:env1:assistant", `details:env1:${thread}`), load: async () => {calls++; return normalized();}});
     try {
       await ready(app);
-      assert.equal(doc.querySelector(selector), null);
-      assert.equal(doc.querySelector('[data-t3plus-tasks-layout]'), null);
-      assert.equal(calls, 0);
+      const shown = thread === "child";
+      assert.equal(Boolean(doc.querySelector(selector)), shown);
+      assert.equal(Boolean(doc.querySelector('[data-t3plus-tasks-layout]')), shown);
+      assert.equal(calls, shown ? 1 : 0);
     } finally { app.stop(); }
   }
 });
@@ -286,11 +288,124 @@ test("refresh keeps every existing row and the reader's scroll position until ne
   const tasks = normalized(Array.from({length: 100}, (_, i) => task(String(i)))).tasks;
   view.update({state: "ready", tasks});
   view.element.querySelector("ul").scrollTop = 320;
+  const first = view.element.querySelector(".t3plus-task");
   view.update({state: "loading", tasks});
-  assert.equal(view.element.querySelectorAll("li").length, 100);
+  assert.equal(view.element.querySelectorAll(".t3plus-task").length, 100);
+  // Unchanged rows are reused, not rebuilt.
+  assert.equal(view.element.querySelector(".t3plus-task"), first);
   assert.equal(view.element.querySelector("ul").scrollTop, 320);
   view.update({state: "ready", tasks: [...tasks.slice(0,99), {...tasks[99], title: "Updated"}]});
   assert.equal(view.element.querySelector("ul").scrollTop, 320);
   assert.match(view.element.textContent, /Updated/);
   view.destroy();
+});
+
+test("a new Assistant draft paints the cached board at once, revalidates it, and a 401 discards the cache", async (t) => {
+  let time = 0, calls = 0, pending = null;
+  const boards = [normalized([task("a", "Cached task")])];
+  const { dom, doc, app } = setup({
+    beforeStart: (win) => Object.defineProperty(win.performance, "now", { value: () => time }),
+    load: () => {
+      calls++;
+      if (calls === 1) return Promise.resolve(boards[0]);
+      return new Promise((resolve, reject) => { pending = { resolve, reject }; });
+    },
+  });
+  t.after(() => app.stop());
+  const openDraft = (key) => {
+    const stored = JSON.parse(dom.window.localStorage.getItem(DRAFT_KEY));
+    stored.state.draftThreadsByThreadKey[key] = draftRecord();
+    dom.window.localStorage.setItem(DRAFT_KEY, JSON.stringify(stored));
+    dom.window.history.pushState({}, "", `/draft/${key}`);
+    app.watcher.flush();
+  };
+  await ready(app);
+  assert.deepEqual(titles(doc), ["Cached task"]);
+
+  // Clicking Home again within the revalidation window: no request, no loading state.
+  openDraft("draft2");
+  assert.deepEqual(titles(doc), ["Cached task"]);
+  assert.doesNotMatch(doc.querySelector(selector).textContent, /Loading/);
+  assert.equal(calls, 1);
+
+  // Later: the cached board shows while a background read replaces it.
+  time = 20_000;
+  openDraft("draft3");
+  await settle();
+  assert.equal(calls, 2);
+  assert.deepEqual(titles(doc), ["Cached task"]);
+  pending.resolve(normalized([task("b", "Fresh task")]));
+  await settle(); app.watcher.flush();
+  assert.deepEqual(titles(doc), ["Fresh task"]);
+
+  // An authentication failure clears the cache, so the next draft shows nothing private.
+  time = 40_000;
+  openDraft("draft4");
+  await settle();
+  assert.equal(calls, 3);
+  pending.reject(new TasksRequestError("Sign in to see your tasks.", 401));
+  await settle(); app.watcher.flush();
+  openDraft("draft5");
+  await settle(); app.watcher.flush();
+  assert.deepEqual(titles(doc), []);
+  assert.doesNotMatch(doc.body.textContent, /Fresh task/);
+});
+
+test("content.css uses :has() only in the title-first sidebar row rules", async () => {
+  // Every :has() in t3+'s sheet, even one for t3+'s own settings panel, made
+  // Chrome restyle several times more of T3 on a thread switch (live T3,
+  // 2026-12-10: 105k elements against 17k for T3 alone over 8 switches).
+  // State that CSS would read with :has() goes on an attribute instead.
+  const { readFile } = await import("node:fs/promises");
+  const css = (await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap((m) => m[1].split(/,(?![^()]*\))/)).map((s) => s.trim());
+  const offenders = selectors.filter((s) => s.includes(":has(") && !s.includes(".relative.z-10:has("));
+  assert.deepEqual(offenders, []);
+});
+
+test("a floating browser preview in an Assistant thread ends the tasks card where the preview fits below it", async (t) => {
+  // T3's chat column: the canvas with the mini player, and the details area with the card.
+  const html = `
+    <main data-chat-column>
+      <div data-chat-canvas>
+        <div data-workspace-area="conversation">Messages</div>
+        <div data-chat-composer-overlay="true"><div data-chat-composer-stack="true">
+          <div data-chat-composer-surface="true"><div data-testid="composer-editor" contenteditable="true">Draft</div></div>
+        </div></div>
+        <div id="player-overlay" style="position:absolute;inset:0">
+          <section aria-label="Floating browser preview" data-preview-mini-player="browser:tab-1" style="position:absolute;left:30px;top:40px;width:320px;height:200px">
+            <div id="drag"><div id="controls"><button type="button" aria-label="Close floating preview">Close</button></div></div>
+            <div data-server-browser-surface="tab-1"><canvas></canvas></div>
+          </section>
+        </div>
+      </div>
+      ${details.replace('data-workspace-area="details"', 'data-workspace-area="details" aria-label="Thread details"').replace("details:env1:assistant", "details:env1:child")}
+    </main>`;
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const { dom, doc, app } = setup({ path: "/env1/child", html, beforeStart(win) {
+    Object.defineProperty(win, "innerWidth", { value: 1280, configurable: true });
+    Object.defineProperty(win, "innerHeight", { value: 800, configurable: true });
+    win.ResizeObserver = class { observe() {} disconnect() {} };
+    const boxes = [
+      ["[data-chat-canvas]", rect(260, 56, 1020, 744)], ["#player-overlay", rect(260, 56, 1020, 744)],
+      ['[data-workspace-area="conversation"]', rect(260, 56, 1020, 744)],
+      ['[data-chat-composer-stack="true"]', rect(320, 650, 640, 138)],
+      ["aside", rect(948, 68, 320, 600)], ["[data-thread-details-card]", rect(948, 68, 320, 600)],
+    ];
+    for (const [s, box] of boxes) win.document.querySelector(s).getBoundingClientRect = () => box;
+  } });
+  t.after(() => app.stop());
+  await ready(app);
+  const card = doc.querySelector("[data-thread-details-card]");
+  assert.ok(doc.querySelector(selector), "tasks render in the saved Assistant thread");
+  // Composer top 650 - 12 gap - (12 + 36 bar + 320 / 1.6 page) = 390; card top 68.
+  assert.equal(card.style.getPropertyValue("--t3plus-tasks-height"), "322px");
+  doc.querySelector("section[data-preview-mini-player]").remove();
+  app.watcher.flush();
+  assert.equal(card.style.getPropertyValue("--t3plus-tasks-height"), "75dvh", "full height again once the preview closes");
+  // Too little room to keep the widgets usable: the card keeps its height and the preview goes beside it.
+  doc.querySelector('[data-chat-composer-stack="true"]').getBoundingClientRect = () => rect(320, 500, 640, 138);
+  doc.querySelector("#player-overlay").innerHTML = '<section aria-label="Floating browser preview" data-preview-mini-player="browser:tab-1" style="position:absolute;width:320px;height:200px"><div><div><button type="button" aria-label="Close floating preview">Close</button></div></div></section>';
+  app.watcher.flush();
+  assert.equal(card.style.getPropertyValue("--t3plus-tasks-height"), "75dvh");
 });

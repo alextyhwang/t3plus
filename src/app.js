@@ -9,6 +9,8 @@ import {
   resolveBotPresentation,
   decorateBotBreadcrumb,
   decorateBotHoverCards,
+  parseRowStatus,
+  requestKind,
 } from "./bots.js";
 import {
   clearAssistantGroup,
@@ -17,13 +19,14 @@ import {
   planAssistantGroup,
   syncAssistantGroup,
 } from "./assistantGroup.js";
+import { createAssistantHome, keepSidebarScroll, routerNavigate } from "./assistantHome.js";
 import { applyComposerTheme, syncBackdropAnchor, syncBackdropHosts, syncComposerSurfaces } from "./composer.js";
-import { botMetaText } from "./botFeed.js";
+import { botMetaText, isOldBot, routineKeys, routineMatcher } from "./botFeed.js";
 import { botSummaryText } from "./botSummary.js";
 import { BOT_FEED_POLL_MS, BOT_LIMITS, DEFAULT_BOT_MARKER, DOM_CHECK_THROTTLE_MS, HOME_FEED_POLL_MS, IMAGE_SOURCES, SAMPLE_IMAGE_PATH, T3_SELECTORS, T3PLUS, WALLPAPERS } from "./config.js";
 import { createHomeView } from "./homeWidgets.js";
 import { syncGlassMaterial, clearGlassMaterial } from "./glassMaterial.js";
-import { threadKeyFromPath, threadPath } from "./threadKey.js";
+import { threadIdFromKey, threadKeyFromPath, threadPath } from "./threadKey.js";
 import { DRAFT_DETAILS_ATTRIBUTES, createDraftDetails } from "./draftDetails.js";
 import { createUsageDither } from "./usageDither.js";
 import { createDemoMode } from "./demoMode.js";
@@ -40,6 +43,7 @@ import {
   threadToRestore,
 } from "./profiles.js";
 import { emptyConfig, parseT3PlusConfigText } from "./remoteConfig.js";
+import { applyProjectAssignments, createFolderProfileMenu, folderLabel, projectProfileChoices } from "./projectProfiles.js";
 import { defaultSettings } from "./settings.js";
 import {
   applyProfileVisibility,
@@ -66,9 +70,8 @@ import {
  *   botFeed?,                              botFeed.js (bot state and schedules, read-only)
  *   backdropRenderer?,                     backdropRenderer.js (canvas dither; omitted in jsdom tests)
  *   homeFeed?,                             homeData.js createHomeFeed (home widget data, read-only)
- *   tasksFeed?, calendarFeed?, immichFeed?  draft details widgets (draftDetails.js)
+ *   tasksFeed?, calendarFeed?,             thread details widgets (draftDetails.js)
  *   assistantGroup?,                       personal.js ASSISTANT_GROUP (omitted in most tests)
- *   immichConfig?,                         personal.js IMMICH
  *   groupViewStore,                        assistantGroup.js createGroupViewStore (Assistant open/closed)
  *   assetUrl(path) -> string,              chrome.runtime.getURL in the extension
  *   prepareImage?(file, limits) -> record, defaults to prepareImageFile
@@ -77,6 +80,7 @@ import {
  */
 export function createT3Plus(deps) {
   const { win, doc, settingsStore, imageStore, profileViewStore, configProvider, botStore, groupViewStore, assetUrl } = deps;
+  const projectProfileStore = deps.projectProfileStore ?? null;
   const prepareImage = deps.prepareImage ?? prepareImageFile;
   const assistantGroup = deps.assistantGroup ?? null;
 
@@ -86,7 +90,14 @@ export function createT3Plus(deps) {
     imageUrl: null,
     message: "",
     view: normalizeProfileView(null),
+    /** t3plus.json as loaded, with the project choices made in t3+ applied (setLoaded). */
     loaded: { config: emptyConfig(), errors: [], source: "none", diagnostic: null, fetchedAt: null, endpoint: configProvider.endpoint },
+    /** t3plus.json as loaded. */
+    rawLoaded: null,
+    /** { [projectKey]: profileId } chosen in t3+ (projectProfiles.js). */
+    projectAssignments: {},
+    knownProjects: {},
+    projectMessage: "",
     local: { use: "remote", text: "" },
     configMessage: "",
     botPrefs: {},
@@ -97,13 +108,15 @@ export function createT3Plus(deps) {
     botMarker: DEFAULT_BOT_MARKER,
     botFeed: null,
     homeFeed: null,
-    groupView: { assistant: true },
+    groupView: { assistant: true, routines: true },
     /** The Assistant group as last drawn (null when off). */
     group: null,
   };
   let objectUrl = null;
   let objectUrlFor = null;
   let warnedOrphans = false;
+  // Whether the last check saw the new-thread page's centered composer.
+  let heroShown = false;
   let lastScan = null;
   let lastRecordedThread = null;
   const unsubscribers = [];
@@ -123,12 +136,20 @@ export function createT3Plus(deps) {
     return assetUrl(WALLPAPERS.find(({ id }) => id === imageSource)?.path ?? SAMPLE_IMAGE_PATH);
   }
 
+  /** A bot the feed no longer lists. The Assistant's id is its archived router thread; a bot on screen is current. */
+  const isGoneBot = (key) =>
+    isOldBot(state.botFeed, key) && threadIdFromKey(key) !== assistantGroup?.botThreadId && !state.bots.some((bot) => bot.key === key);
+
+  /** The current bots: every routine in the feed, and the bots seen or styled here that are not gone. */
   function botsForPanel() {
     const marker = state.botMarker;
-    const keys = new Set([...Object.keys(state.knownBots), ...Object.keys(state.botPrefs)]);
+    const keys = new Set([...routineKeys(state.botFeed), ...Object.keys(state.knownBots), ...Object.keys(state.botPrefs)].filter((key) => !isGoneBot(key)));
+    const isRoutine = routineMatcher(state.botFeed);
     return [...keys].sort().map((key) => {
       const title = state.knownBots[key]?.title ?? "";
-      const titleLabel = parseBotTitle(title, marker)?.label ?? "";
+      // Routines without the marker are named after their schedule (or their title).
+      const routine = isRoutine(key);
+      const titleLabel = parseBotTitle(title, marker)?.label ?? (routine ? (typeof routine === "string" ? routine : title) : "");
       const prefs = normalizeBotPrefs(state.botPrefs[key], key);
       const view = resolveBotPresentation({ key, titleLabel }, prefs);
       return { key, title, titleLabel, prefs, view, preview: botSummaryText(state.botFeed, key), meta: botMetaText(state.botFeed, key) };
@@ -146,7 +167,62 @@ export function createT3Plus(deps) {
       config: { ...state.loaded, profiles: state.loaded.config.profiles, local: state.local },
       bots: botsForPanel(),
       botMarker: state.botMarker,
+      projects: projectsForPanel(),
     });
+  }
+
+  /** Every project t3+ knows (seen in the sidebar or assigned), with its profiles. */
+  function projectsForPanel() {
+    const keys = new Set([...Object.keys(state.knownProjects), ...Object.keys(state.projectAssignments)]);
+    return [...keys]
+      .map((key) => ({
+        key,
+        label: state.knownProjects[key]?.label ?? key.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) ?? key,
+        assigned: state.projectAssignments[key] ?? null,
+        profiles: projectProfileChoices(state.loaded.config, key),
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /** Applies the project choices made in t3+ on top of t3plus.json. */
+  function setLoaded(loaded) {
+    state.rawLoaded = loaded;
+    state.loaded = { ...loaded, config: applyProjectAssignments(loaded.config, state.projectAssignments) };
+  }
+
+  function setAssignments(next) {
+    state.projectAssignments = next;
+    if (state.rawLoaded) setLoaded(state.rawLoaded);
+    render();
+  }
+
+  function rememberProjects(folders) {
+    if (!projectProfileStore) return;
+    let changed = false;
+    const next = { ...state.knownProjects };
+    for (const [key, { row }] of folders) {
+      const label = folderLabel(row, key);
+      if (next[key]?.label !== label) {
+        next[key] = { label, seenAt: Date.now() };
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    state.knownProjects = Object.fromEntries(Object.entries(next).sort((a, b) => b[1].seenAt - a[1].seenAt).slice(0, 200));
+    projectProfileStore.saveKnown(state.knownProjects).catch(warnStorage);
+  }
+
+  async function assignProject(key, profileId) {
+    if (!projectProfileStore) return;
+    try {
+      setAssignments(await projectProfileStore.assign(key, profileId));
+      const label = state.knownProjects[key]?.label ?? key;
+      const profile = state.loaded.config.profiles.find((p) => p.id === profileId);
+      state.projectMessage = profile ? `${label} is in ${profile.label}.` : `${label} follows t3plus.json again.`;
+    } catch (error) {
+      state.projectMessage = `Could not save: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    render();
   }
 
   function render() {
@@ -182,17 +258,14 @@ export function createT3Plus(deps) {
       return true;
     }
     if (!navigate) return false;
-    const path = threadPath(key);
-    if (win.location.pathname === path) return true;
-    // T3's router (TanStack history) follows popstate and reads its entry index
-    // from history.state; the next index reads as "forward" to the new path.
-    const current = win.history.state && typeof win.history.state === "object" ? win.history.state : {};
-    const index = Number(current.__TSR_index);
-    const entryKey = Math.random().toString(36).slice(2, 10);
-    const next = { ...current, key: entryKey, __TSR_key: entryKey, __TSR_index: Number.isFinite(index) ? index + 1 : 1 };
-    win.history.pushState(next, "", path);
-    win.dispatchEvent(new win.PopStateEvent("popstate", { state: next }));
+    routerNavigate(win, threadPath(key));
     return true;
+  }
+
+  /** Opens from a t3+ row: T3 would scroll the sidebar to the thread's own (hidden) row. */
+  function openFromStandIn(open) {
+    keepSidebarScroll(win, findSidebarInner(doc));
+    open();
   }
 
   function rememberBots(bots) {
@@ -212,6 +285,15 @@ export function createT3Plus(deps) {
     botStore.saveKnown(state.knownBots).catch(warnStorage);
   }
 
+  /** Drops bots the feed no longer lists from the remembered ones. Their saved faces stay, in case they return. */
+  function forgetGoneBots() {
+    const entries = Object.entries(state.knownBots);
+    const keep = entries.filter(([key]) => !isGoneBot(key));
+    if (keep.length === entries.length) return;
+    state.knownBots = Object.fromEntries(keep);
+    botStore.saveKnown(state.knownBots).catch(warnStorage);
+  }
+
   function syncSidebar() {
     const inner = findSidebarInner(doc);
     if (!inner) {
@@ -222,16 +304,19 @@ export function createT3Plus(deps) {
     }
     const scan = scanSidebar(inner);
     lastScan = scan;
+    rememberProjects(scan.folders);
     const { sidebar } = state.settings;
 
-    const { bots, marker } = sidebar.bots ? classifyBotsWithFallback(scan, state.loaded.config.botMarker) : { bots: [], marker: state.loaded.config.botMarker };
+    const { bots, marker } = sidebar.bots
+      ? classifyBotsWithFallback(scan, state.loaded.config.botMarker, routineMatcher(state.botFeed))
+      : { bots: [], marker: state.loaded.config.botMarker };
     state.botMarker = marker;
     state.bots = bots;
     const shown = demoBots(bots);
     const routeKey = threadKeyFromPath(win.location.pathname);
     const plan =
       sidebar.bots && assistantGroup
-        ? planAssistantGroup({ scan, group: assistantGroup, bots, feed: state.botFeed, knownBots: state.knownBots, marker, routeKey, view: state.groupView })
+        ? planAssistantGroup({ scan, group: assistantGroup, bots, feed: state.botFeed, knownBots: state.knownBots, marker, routeKey, assistantOpen: assistantHome.isOpen(), view: state.groupView })
         : null;
     state.group = plan;
     if (sidebar.bots) {
@@ -266,7 +351,10 @@ export function createT3Plus(deps) {
       botPrefs: state.botPrefs,
       text: groupText,
       onToggle: actions.toggleAssistant,
-      onOpen: (key) => openThread(key, { navigate: true }),
+      onToggleRoutines: actions.toggleRoutines,
+      onOpen: (key) => openFromStandIn(() => openThread(key, { navigate: true })),
+      onOpenAssistant: () => openFromStandIn(() => assistantHome.open()),
+      routineVisible: (routine) => isProfileMember(profile, routine.key, { thread: routine.thread, bot: true }),
     });
 
     if (routeKey && routeKey !== lastRecordedThread && scan.threads.some((t) => t.key === routeKey)) {
@@ -377,37 +465,59 @@ export function createT3Plus(deps) {
     if (doc.documentElement.style.getPropertyValue(name) !== value) doc.documentElement.style.setProperty(name, value);
   };
 
+  // The new-thread layout variables sit on the element that reads them: the hero
+  // top on T3's composer overlay (its padding), the width and height on the home
+  // cards. content.css registers them as non-inherited, so a change restyles that
+  // one element, not the ~1,500 nodes under it. On <html> every change restyled
+  // the whole page; they change as the page settles and with the window size.
+  const HERO_VARS = ["--t3plus-hero-top"];
+  function clearHeroOverlays(keep = null) {
+    for (const el of doc.querySelectorAll(`[${T3PLUS.heroAttr}]`)) {
+      if (el === keep) continue;
+      el.removeAttribute(T3PLUS.heroAttr);
+      for (const name of HERO_VARS) el.style.removeProperty(name);
+    }
+  }
+
   function syncHome() {
     const hero = state.settings.home.widgets ? findHero() : null;
     if (!hero) {
       if (home.element.isConnected) home.element.remove();
       doc.documentElement.removeAttribute(T3PLUS.homeAttr);
+      clearHeroOverlays();
       return;
     }
     if (home.element.parentElement !== hero.stack) hero.stack.append(home.element);
     if (!doc.documentElement.hasAttribute(T3PLUS.homeAttr)) doc.documentElement.setAttribute(T3PLUS.homeAttr, "");
+    clearHeroOverlays(hero.overlay);
+    if (!hero.overlay.hasAttribute(T3PLUS.heroAttr)) hero.overlay.setAttribute(T3PLUS.heroAttr, "");
+    const setHeroVar = (name, value, el = hero.overlay) => {
+      if (el.style.getPropertyValue(name) !== value) el.style.setProperty(name, value);
+    };
     const pane = doc.querySelector(T3_SELECTORS.conversationArea) ?? hero.overlay;
     const p = pane.getBoundingClientRect();
     const s = hero.stack.getBoundingClientRect();
+    // Every read that does not depend on the card width comes before the first write,
+    // so the check forces one layout, not three.
+    const overlayHeight = hero.overlay.clientHeight;
+    const above = hero.stack.querySelector(":scope > .absolute.bottom-full")?.offsetHeight ?? 84;
     if (p.width > 0) {
       // Centered on the composer (T3 shifts it when the details card is open), but
       // never wider than the room on its narrower side, so it stays inside the pane.
       const center = s.left + s.width / 2;
       const room = 2 * Math.min(center - p.left, p.left + p.width - center) - 48;
-      setRootVar("--t3plus-home-width", `${Math.round(Math.max(0, Math.min(s.width, room)))}px`);
+      setHeroVar("--t3plus-home-width", `${Math.round(Math.max(0, Math.min(s.width, room)))}px`, home.element);
     }
-    // Place the whole hero block (headline, composer, widgets) a little above
-    // the pane's middle: 35% of the spare height above it, 65% below. That is
-    // close to T3's own spot on a laptop screen and scales with taller ones;
+    // Place the whole hero block (headline, composer, widgets) just above the
+    // pane's middle: 45% of the spare height above it, 55% below, so the top
+    // has room and the bottom is not left empty. It scales with the screen;
     // the widgets stay clear of the bottom edge.
-    const overlayHeight = hero.overlay.clientHeight;
     if (overlayHeight > 0) {
-      const above = hero.stack.querySelector(":scope > .absolute.bottom-full")?.offsetHeight ?? 84;
       const free = overlayHeight - (above + s.height + 16 + home.element.scrollHeight);
-      const top = Math.max(24, Math.min(free - 24, free * 0.35));
-      setRootVar("--t3plus-hero-top", `${Math.round(top + above)}px`);
+      const top = Math.max(24, Math.min(free - 24, free * 0.45));
+      setHeroVar("--t3plus-hero-top", `${Math.round(top + above)}px`);
     }
-    if (p.height > 0) setRootVar("--t3plus-home-max-height", `${Math.round(Math.max(160, p.top + p.height - s.top - s.height - 40))}px`);
+    if (p.height > 0) setHeroVar("--t3plus-home-max-height", `${Math.round(Math.max(160, p.top + p.height - s.top - s.height - 40))}px`, home.element);
     maybeRefreshHome();
     home.update({ feed: state.homeFeed, profile: activeProfile() });
   }
@@ -440,9 +550,15 @@ export function createT3Plus(deps) {
   function syncThreadDetails() {
     const card = doc.querySelector(T3_SELECTORS.threadDetailsCard);
     const section = card?.querySelector(T3_SELECTORS.threadDetailsUsage) ?? null;
+    // On the new-thread page the section is hidden (usageHiddenAttr). CSS keyed
+    // it on <html>'s home attribute before, and each page switch then restyled
+    // every element with an aria-label (the whole sidebar).
+    const onHome = doc.documentElement.hasAttribute(T3PLUS.homeAttr);
+    for (const old of doc.querySelectorAll(`[${T3PLUS.usageHiddenAttr}]`)) if (old !== section || !onHome) old.removeAttribute(T3PLUS.usageHiddenAttr);
+    if (section && onHome && !section.hasAttribute(T3PLUS.usageHiddenAttr)) section.setAttribute(T3PLUS.usageHiddenAttr, "");
     const picker = doc.querySelector(T3_SELECTORS.modelPicker);
     const kind = providerKind(picker?.getAttribute("aria-label") ?? picker?.textContent);
-    const show = Boolean(section && kind && state.settings.home.widgets && !doc.documentElement.hasAttribute(T3PLUS.homeAttr));
+    const show = Boolean(section && kind && state.settings.home.widgets && !onHome);
     for (const old of doc.querySelectorAll(`[${T3PLUS.detailsPoolAttr}]`)) {
       if (old !== section || !show) old.removeAttribute(T3PLUS.detailsPoolAttr);
     }
@@ -486,20 +602,33 @@ export function createT3Plus(deps) {
   // its shortcut and its collapsed layout.
   let sidebarResize = null;
   let sidebarObserved = null;
+  const HEADER_GRACE_MS = 400;
+  let headerGoneSince = null;
+  let headerRecheck = null;
   function syncCompactHeader() {
     const root = doc.documentElement;
     const on = state.settings.sidebar.compactHeader;
-    root.toggleAttribute(T3PLUS.compactAttr, on);
-    root.toggleAttribute(T3PLUS.titleFirstAttr, state.settings.sidebar.titleFirst);
+    if (root.hasAttribute(T3PLUS.compactAttr) !== on) root.toggleAttribute(T3PLUS.compactAttr, on);
+    if (root.hasAttribute(T3PLUS.titleFirstAttr) !== state.settings.sidebar.titleFirst) root.toggleAttribute(T3PLUS.titleFirstAttr, state.settings.sidebar.titleFirst);
     const logoRows = new Set([...doc.querySelectorAll(T3_SELECTORS.sidebarInner)].map(findLogoRow).filter(Boolean));
     for (const el of doc.querySelectorAll(`[${T3PLUS.logoRowAttr}]`)) if (!logoRows.has(el)) el.removeAttribute(T3PLUS.logoRowAttr);
     for (const el of logoRows) if (!el.hasAttribute(T3PLUS.logoRowAttr)) el.setAttribute(T3PLUS.logoRowAttr, "");
     const wrapper = doc.querySelector(T3_SELECTORS.sidebarWrapper);
     const inner = findSidebarInner(doc) ?? doc.querySelector(T3_SELECTORS.sidebarInner);
     const right = inner?.getBoundingClientRect().right ?? 0;
-    const inHeader =
-      on && wrapper?.getAttribute("data-sidebar-state") === "expanded" && right > 40 && doc.querySelector(T3_SELECTORS.chatHeader) && doc.querySelector(T3_SELECTORS.sidebarControl);
-    root.toggleAttribute(T3PLUS.controlInHeaderAttr, Boolean(inHeader));
+    const wanted = on && wrapper?.getAttribute("data-sidebar-state") === "expanded" && right > 40;
+    let inHeader = wanted && Boolean(doc.querySelector(T3_SELECTORS.chatHeader) && doc.querySelector(T3_SELECTORS.sidebarControl));
+    // T3 drops its chat header for a moment while it swaps pages. The control
+    // stays put unless the header is still gone 400 ms later: toggling this
+    // attribute on <html> restyles the page, twice per thread switch.
+    if (wanted && !inHeader && root.hasAttribute(T3PLUS.controlInHeaderAttr)) {
+      headerGoneSince ??= nowMs();
+      if (nowMs() - headerGoneSince < HEADER_GRACE_MS) {
+        inHeader = true;
+        headerRecheck ??= win.setTimeout(() => { headerRecheck = null; watcher.schedule(); }, HEADER_GRACE_MS + 50);
+      }
+    } else headerGoneSince = null;
+    if (root.hasAttribute(T3PLUS.controlInHeaderAttr) !== inHeader) root.toggleAttribute(T3PLUS.controlInHeaderAttr, inHeader);
     if (inHeader) setRootVar("--t3plus-sidebar-right", `${Math.round(right)}px`);
     // Dragging the sidebar wider changes no DOM we watch: follow its size.
     if (inner && inner !== sidebarObserved && win.ResizeObserver) {
@@ -561,17 +690,18 @@ export function createT3Plus(deps) {
       api.stop();
       return;
     }
+    heroShown = Boolean(findHero());
     syncSettingsSection();
     const result = syncComposerSurfaces(doc, state.settings.glass.enabled);
     syncGlassMaterial(doc, win);
     syncBackdropHosts(doc, state.settings.composerGradient.enabled);
-    syncBackdropAnchor(doc);
-    syncDither();
     if (result.orphanEditors > 0 && !warnedOrphans) {
       warnedOrphans = true;
       win.console?.warn?.("t3+: found a composer editor without T3's surface/body hooks. Update src/config.js selectors.");
     }
     syncSidebar();
+    if (state.group) assistantHome.sync();
+    else assistantHome.stop();
     syncCompactHeader();
     syncHome();
     syncThreadDetails();
@@ -579,6 +709,12 @@ export function createT3Plus(deps) {
     draftDetails.sync();
     usageDither.sync();
     syncDemo();
+    // Last: the glow is measured from the composer, which the steps above can
+    // move (the home widgets lay the new-thread hero out top-down, and the
+    // details card shifts it sideways). Measuring first placed the glow where
+    // the composer was a moment before, then moved it on the next check.
+    syncBackdropAnchor(doc);
+    syncDither();
   }
 
   // Preview changes (slider drags, color picking) repaint without writing storage.
@@ -623,7 +759,7 @@ export function createT3Plus(deps) {
   }
 
   async function reloadConfig({ refresh = true, message = "" } = {}) {
-    state.loaded = await configProvider.load({ refresh });
+    setLoaded(await configProvider.load({ refresh }));
     state.local = await configProvider.readLocal();
     state.configMessage = message;
     render();
@@ -631,6 +767,8 @@ export function createT3Plus(deps) {
   }
 
   const actions = {
+    /** Moves a project into a profile (null: back to what t3plus.json says). */
+    setProjectProfile: (key, profileId) => assignProject(key, profileId),
     setEnabled: (enabled) => persist(gradient({ enabled })),
     setMode: (mode) => persist(gradient({ mode })),
     previewAccent: (accent) => preview(gradient({ accent })),
@@ -730,6 +868,11 @@ export function createT3Plus(deps) {
       watcher.flush();
       groupViewStore.save(state.groupView).catch(warnStorage);
     },
+    toggleRoutines() {
+      state.groupView = { ...state.groupView, routines: !state.groupView.routines };
+      watcher.flush();
+      groupViewStore.save(state.groupView).catch(warnStorage);
+    },
     async setConfigSource(use) {
       await saveLocal({ use });
       await reloadConfig({ refresh: true });
@@ -764,17 +907,50 @@ export function createT3Plus(deps) {
     },
   };
 
+  function savedAssistantThread(withRoutines) {
+    const key = threadKeyFromPath(win.location.pathname);
+    if (!key || !assistantGroup?.projectId) return null;
+    const environmentId = state.botFeed?.environmentId;
+    if (environmentId && !key.startsWith(`${environmentId}:`)) return null;
+    const id = threadIdFromKey(key);
+    const entry = state.botFeed?.threads?.get(id) ?? (withRoutines ? state.botFeed?.entries?.get(id) : null) ?? null;
+    return entry?.projectId === assistantGroup.projectId
+      ? { environmentId: environmentId ?? key.slice(0, key.indexOf(":")), threadId: id }
+      : null;
+  }
   const panel = createAppearancePanel(doc, actions, { assetUrl });
   const home = createHomeView(doc);
   const detailsPool = createHomeView(doc, { variant: "pool" });
   const draftDetails = createDraftDetails({
     win, doc, now: nowMs, schedule: () => watcher.schedule(),
-    feeds: { tasks: deps.tasksFeed, calendar: deps.calendarFeed, immich: deps.immichFeed },
+    feeds: { tasks: deps.tasksFeed, calendar: deps.calendarFeed },
     assistant: { projectId: assistantGroup?.projectId, environmentId: () => state.botFeed?.environmentId },
-    immich: deps.immichConfig,
+    // Saved one-off threads of the Assistant's project: the widgets show there.
+    savedAssistant: () => savedAssistantThread(false),
     homeRect: () => (home.element.isConnected ? home.element.getBoundingClientRect() : null),
+    // A task's agent thread lives in the Assistant's environment.
+    openThread: (threadId) => {
+      const environmentId = state.botFeed?.environmentId;
+      if (environmentId) openFromStandIn(() => openThread(`${environmentId}:${threadId}`, { navigate: true }));
+    },
+    threadStatus: (threadId) => {
+      const environmentId = state.botFeed?.environmentId;
+      const thread = environmentId ? lastScan?.threads.find((t) => t.key === `${environmentId}:${threadId}`) : null;
+      if (!thread) return null;
+      const status = parseRowStatus(thread.ariaLabel, thread.title);
+      return status === "attention" ? requestKind(thread) ?? status : status;
+    },
+    // floatingPreview syncs first in checkDom, so its strip is measured.
+    previewDock: (card) => floatingPreview.dockLimit(card),
   });
   const usageDither = createUsageDither(doc);
+  const assistantHome = createAssistantHome({
+    win,
+    doc,
+    group: assistantGroup,
+    environmentId: () => state.botFeed?.environmentId ?? null,
+    projectTitle: () => (state.botFeed?.assistant?.projectId === assistantGroup?.projectId ? state.botFeed.assistant.title : ""),
+  });
   const floatingPreview = createFloatingPreview({ win, doc });
 
   const bar = createProfileBar(doc, actions);
@@ -782,7 +958,10 @@ export function createT3Plus(deps) {
   // t3+ decorates or measures: those mutations never schedule a check.
   let timeline = null;
   let timelineLookup = -Infinity;
-  const isNoise = (node) => {
+  const isNoise = (node, record) => {
+    // Class changes are watched only for the composer overlay (see isUrgent)
+    // and a bot's title, whose state classes the shown name copies.
+    if (record?.type === "attributes" && record.attributeName === "class") return !node.matches?.(T3_SELECTORS.composerOverlay) && !node.hasAttribute?.(T3PLUS.botTitleAttr);
     if (demoOn()) return false; // screenshot mode covers message text too
     if (!timeline?.isConnected) {
       // Look it up again at most every 250 ms (pages without a chat have none).
@@ -793,8 +972,18 @@ export function createT3Plus(deps) {
     }
     return Boolean(timeline && timeline !== node && timeline.contains(node));
   };
-  const watcher = createDomWatcher({ win, doc, check: checkDom, throttleMs: deps.throttleMs ?? DOM_CHECK_THROTTLE_MS, isNoise,
-    attributeFilter: DRAFT_DETAILS_ATTRIBUTES,
+  // Switching between the new-thread page and a thread moves T3's composer
+  // (a new overlay, or its hero class flipping). The glow and the home
+  // cards follow in the same frame instead of after the throttle: route events
+  // do not always reach the content script, and T3 may move the composer
+  // after the route changes.
+  // Usage limits appearing on the new-thread page are hidden before paint.
+  const unmarkedUsage = `${T3_SELECTORS.threadDetailsCard} ${T3_SELECTORS.threadDetailsUsage}:not([${T3PLUS.usageHiddenAttr}])`;
+  const isUrgent = () =>
+    Boolean(findHero()) !== heroShown ||
+    (doc.documentElement.hasAttribute(T3PLUS.homeAttr) && Boolean(doc.querySelector(unmarkedUsage)));
+  const watcher = createDomWatcher({ win, doc, check: checkDom, throttleMs: deps.throttleMs ?? DOM_CHECK_THROTTLE_MS, isNoise, isUrgent,
+    attributeFilter: [...DRAFT_DETAILS_ATTRIBUTES, "class", T3_SELECTORS.detailsPanelAttr],
   });
 
   let feedTimer = null;
@@ -803,6 +992,7 @@ export function createT3Plus(deps) {
     const next = await deps.botFeed.load().catch(() => null);
     if (!next && state.botFeed) return;
     state.botFeed = next;
+    forgetGoneBots();
     render();
   }
 
@@ -842,8 +1032,26 @@ export function createT3Plus(deps) {
         groupViewStore.load(),
       ]);
       Object.assign(state, { settings, image, view, botPrefs, knownBots, local, groupView });
+      if (projectProfileStore) {
+        const [assignments, knownProjects] = await Promise.all([projectProfileStore.load(), projectProfileStore.loadKnown()]);
+        Object.assign(state, { projectAssignments: assignments, knownProjects });
+        unsubscribers.push(
+          projectProfileStore.subscribe((next) => setAssignments(next)),
+          projectProfileStore.subscribeKnown((next) => {
+            state.knownProjects = next;
+            if (panel.element.isConnected) renderPanel();
+          }),
+        );
+        const folderMenu = createFolderProfileMenu({
+          doc,
+          win,
+          choices: (key) => projectProfileChoices(state.loaded.config, key),
+          onChoose: (key, profileId) => assignProject(key, profileId),
+        });
+        unsubscribers.push(() => folderMenu.stop());
+      }
       // Paint from the cached server copy first; refresh from the network right after.
-      state.loaded = await configProvider.load({ refresh: false });
+      setLoaded(await configProvider.load({ refresh: false }));
       unsubscribers.push(
         // Other tabs (or this one) saving keeps every open T3 tab in sync.
         settingsStore.subscribe((next) => {
@@ -931,6 +1139,7 @@ export function createT3Plus(deps) {
       detailsPool.element.remove();
       detailsPool.destroy();
       draftDetails.stop();
+      assistantHome.stop();
       usageDither.clear();
       for (const el of doc.querySelectorAll(`[${T3PLUS.detailsPoolAttr}]`)) el.removeAttribute(T3PLUS.detailsPoolAttr);
       sidebarResize?.disconnect();
@@ -940,7 +1149,11 @@ export function createT3Plus(deps) {
       doc.documentElement.removeAttribute(T3PLUS.demoAttr);
       doc.documentElement.removeAttribute(T3PLUS.settingsAttr);
       doc.documentElement.removeAttribute(T3PLUS.controlInHeaderAttr);
+      if (headerRecheck !== null) win.clearTimeout(headerRecheck);
+      headerRecheck = null;
       doc.documentElement.removeAttribute(T3PLUS.homeAttr);
+      clearHeroOverlays();
+      for (const el of doc.querySelectorAll(`[${T3PLUS.usageHiddenAttr}]`)) el.removeAttribute(T3PLUS.usageHiddenAttr);
       clearProfileVisibility(doc.documentElement);
       clearAssistantGroup(doc.documentElement);
       clearBotDecoration(doc.documentElement);

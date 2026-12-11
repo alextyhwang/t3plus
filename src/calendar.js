@@ -43,7 +43,7 @@ export function normalizeAgenda(raw, now = Date.now()) {
     const clock = ms => new Intl.DateTimeFormat(undefined, { timeZone, hour: "numeric", minute: "2-digit" }).format(ms);
     const lastDay = allDay ? new Date(Date.parse(`${end}T12:00:00Z`) - 86400000).toISOString().slice(0, 10) : dateInZone(end, timeZone);
     const endDayLabel = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${lastDay}T12:00:00Z`));
-    events.push({ title: clean(event.summary) || "Busy", day, lastDay: allDay ? lastDay : dateInZone(end - 1, timeZone), color: agendaColor(event, raw), allDay, sort: allDay ? Date.parse(`${start}T00:00:00Z`) : start,
+    events.push({ title: clean(event.summary) || "Busy", day, lastDay: allDay ? lastDay : dateInZone(end - 1, timeZone), color: agendaColor(event, raw), allDay, end: allDay ? null : end, sort: allDay ? Date.parse(`${start}T00:00:00Z`) : start,
       when: `${dateLabel} · ${allDay ? `All day${lastDay > day ? ` · through ${endDayLabel}` : ""}` : `${clock(start)}–${lastDay !== day ? `${endDayLabel} ` : ""}${clock(end)}`}` });
   }
   events.sort((a,b) => a.day.localeCompare(b.day) || Number(b.allDay) - Number(a.allDay) || a.sort - b.sort);

@@ -12,7 +12,7 @@ import {
   T3PLUS,
   WALLPAPERS,
 } from "./config.js";
-import { createBuilder, setText, uniqueId as id } from "./dom.js";
+import { createBuilder, setText, syncAttr, uniqueId as id } from "./dom.js";
 import { CONFIG_SOURCES } from "./remoteConfig.js";
 
 /**
@@ -441,6 +441,82 @@ export function createAppearancePanel(doc, actions, { assetUrl = (path) => path 
     for (const bot of bots) botEditors.get(bot.key).update(bot);
   }
 
+  // Project profiles: which profile each project is in. "Server file" leaves it to t3plus.json.
+  const projectsList = h("div", { class: "t3plus-projects" });
+  const projectsEmpty = h("p", { class: "t3plus-row-desc t3plus-projects-empty" });
+  const projectStatus = h("p", { class: "t3plus-status", role: "status", "aria-live": "polite" });
+  const projectsCard = h("div", { class: "t3plus-card" }, [
+    row({
+      title: "Project profiles",
+      description: "The profile tab each project shows under. Right-click a project folder in the sidebar to change it there. Server file keeps what t3plus.json says. Saved in this browser and Chrome Sync.",
+      extra: h("div", {}, [projectsEmpty, projectsList, projectStatus]),
+    }),
+  ]);
+  const projectRows = new Map();
+  let projectSignature = "";
+
+  function createProjectRow(project) {
+    const name = h("strong", { class: "t3plus-project-name" });
+    const keyText = h("span", { class: "t3plus-project-key" });
+    const group = h("div", { class: "t3plus-segmented", role: "radiogroup" });
+    const groupName = id("project");
+    const element = h("div", { class: "t3plus-project", "data-project-key": project.key }, [
+      h("div", { class: "t3plus-project-names" }, [name, keyText]),
+      group,
+    ]);
+    let optionsKey = "";
+    const inputs = new Map();
+    let serverLabel = null;
+    return {
+      element,
+      update(next) {
+        setText(name, next.label);
+        setText(keyText, next.key);
+        group.setAttribute("aria-label", `Profile for ${next.label}`);
+        const options = [["", "Server file"], ...next.profiles.map((p) => [p.id, p.label])];
+        const key = options.map((o) => o.join("=")).join("|");
+        if (key !== optionsKey) {
+          optionsKey = key;
+          inputs.clear();
+          group.replaceChildren(
+            ...options.map(([value, label]) => {
+              const input = h("input", { type: "radio", name: groupName, value, class: "t3plus-sr-only" });
+              input.addEventListener("change", () => input.checked && actions.setProjectProfile(next.key, value || null));
+              inputs.set(value, input);
+              const text = h("span", { text: label });
+              if (!value) serverLabel = text;
+              return h("label", { class: "t3plus-segment" }, [input, text]);
+            }),
+          );
+        }
+        for (const [value, input] of inputs) input.checked = value === (next.assigned ?? "");
+        // Under "Server file", say which profile t3plus.json puts it in.
+        const from = next.profiles.filter((p) => p.checked).map((p) => p.label).join(", ") || "no profile";
+        setText(serverLabel, next.assigned ? "Server file" : `Server file (${from})`);
+      },
+    };
+  }
+
+  function updateProjects(projects, profileCount) {
+    const signature = projects.map((p) => p.key).join("|");
+    if (signature !== projectSignature) {
+      projectSignature = signature;
+      for (const key of [...projectRows.keys()]) if (!projects.some((p) => p.key === key)) projectRows.delete(key);
+      projectsList.replaceChildren(
+        ...projects.map((project) => {
+          if (!projectRows.has(project.key)) projectRows.set(project.key, createProjectRow(project));
+          return projectRows.get(project.key).element;
+        }),
+      );
+    }
+    for (const project of projects) projectRows.get(project.key).update(project);
+    setText(projectsEmpty, profileCount === 0
+      ? "No profiles are defined in t3plus.json yet."
+      : projects.length ? "" : "No projects yet. They appear here after their folders show in the sidebar.");
+    projectsEmpty.hidden = profileCount > 0 && projects.length > 0;
+    projectsList.hidden = profileCount === 0;
+  }
+
   const titleId = id("title");
   const section = h("section", { id: T3PLUS.panelId, class: "t3plus-section", "aria-labelledby": titleId }, [
     h("div", { class: "t3plus-section-header" }, [
@@ -449,9 +525,24 @@ export function createAppearancePanel(doc, actions, { assetUrl = (path) => path 
     lookCard,
     h("h3", { class: "t3plus-subsection-title", text: "Features" }),
     featuresCard,
+    projectsCard,
     botsCard,
     advanced,
   ]);
+
+  // Segments and wallpapers show their checked and keyboard-focused state
+  // from attributes on the label. CSS read the radio with :has(input:checked)
+  // before, and any :has() in t3+'s sheet made Chrome restyle more of T3.
+  const CHOICES = ".t3plus-segment, .t3plus-wallpaper";
+  const syncChoices = () => {
+    for (const label of section.querySelectorAll(CHOICES)) syncAttr(label, "data-checked", label.querySelector("input")?.checked ? "" : null);
+  };
+  section.addEventListener("change", syncChoices);
+  section.addEventListener("focusin", (event) => {
+    const label = event.target.closest?.(CHOICES);
+    if (label) syncAttr(label, "data-focus-visible", event.target.matches?.(":focus-visible") ? "" : null);
+  });
+  section.addEventListener("focusout", (event) => event.target.closest?.(CHOICES)?.removeAttribute("data-focus-visible"));
 
   function update(state) {
     const { settings, image, imageUrl, message } = state;
@@ -524,6 +615,9 @@ export function createAppearancePanel(doc, actions, { assetUrl = (path) => path 
     }
     setText(configStatus, state.configMessage);
 
+    updateProjects(state.projects ?? [], config?.profiles.length ?? 0);
+    setText(projectStatus, state.projectMessage ?? "");
+
     const bots = state.bots ?? [];
     const marker = state.botMarker;
     setText(botsEmpty, bots.length
@@ -532,6 +626,7 @@ export function createAppearancePanel(doc, actions, { assetUrl = (path) => path 
     botsEmpty.hidden = bots.length > 0;
     updateBots(bots);
     setText(botStatus, state.botMessage);
+    syncChoices();
   }
 
   return { element: section, update };

@@ -258,11 +258,14 @@ html[data-t3plus-dithered="half-circle"] .t3plus-preview[data-backdrop="half-cir
 }
 
 /* New-thread page: swap in the wider sprite at its native size. A single
-   layer avoids a slide, scale or crossfade during frequent navigation. */
+   layer avoids a slide, scale or crossfade during frequent navigation. It has
+   its own height (--t3plus-glow-y-wide), so switching pages flips this
+   attribute and changes no inherited variable, which would restyle every
+   element on the page. */
 html[data-t3plus-glow-wide][data-t3plus-dithered="half-circle"][data-t3plus-backdrop="half-circle"] :is([data-workspace-area="conversation"], [data-t3plus-backdrop-host])::before {
   background-image: var(--t3plus-wide-image) !important;
   background-size: var(--t3plus-wide-w) var(--t3plus-wide-h) !important;
-  background-position: calc(var(--t3plus-glow-x) - var(--t3plus-wide-w) / 2) calc(var(--t3plus-glow-y) - var(--t3plus-wide-h) / 2) !important;
+  background-position: calc(var(--t3plus-glow-x) - var(--t3plus-wide-w) / 2) calc(var(--t3plus-glow-y-wide, var(--t3plus-glow-y)) - var(--t3plus-wide-h) / 2) !important;
 }
 
 /* ---------- Glass composer ---------- */
@@ -518,25 +521,27 @@ html[data-t3plus-glass] :is([data-chat-composer-surface="true"], [data-t3plus-su
 
 /* The name follows T3's own title styling (SidebarThreadRow.tsx): T3 still
    renders the real title span with its state classes (hidden text, see
-   below), so the name copies them. A thread that has been seen recedes to
-   75% (font-normal) until it is hovered, focused or open; the slim variant
-   uses secondary-label shades; failed threads are 95%. */
-[data-t3plus-bot]:has([data-t3plus-bot-title].font-normal) [data-t3plus-bot-top]::before {
+   below), and bots.js copies them to the row's data-t3plus-bot-tone. A
+   thread that has been seen recedes to 75% (font-normal) until it is
+   hovered, focused or open; the slim variant uses secondary-label shades;
+   failed threads are 95%. No :has() here or anywhere t3+ styles T3's page:
+   each one made Chrome restyle far more of T3 on every thread switch. */
+[data-t3plus-bot-tone~="normal"] [data-t3plus-bot-top]::before {
   font-weight: 400;
 }
-[data-t3plus-bot]:has([data-t3plus-bot-title].text-foreground\/75) [data-t3plus-bot-top]::before {
+[data-t3plus-bot-tone~="fg75"] [data-t3plus-bot-top]::before {
   color: color-mix(in srgb, var(--foreground) 75%, transparent);
 }
-[data-t3plus-bot]:has([data-t3plus-bot-title].text-foreground\/95) [data-t3plus-bot-top]::before {
+[data-t3plus-bot-tone~="fg95"] [data-t3plus-bot-top]::before {
   color: color-mix(in srgb, var(--foreground) 95%, transparent);
 }
-[data-t3plus-bot]:has([data-t3plus-bot-title].text-muted-foreground) [data-t3plus-bot-top]::before {
+[data-t3plus-bot-tone~="muted"] [data-t3plus-bot-top]::before {
   color: var(--muted-foreground);
 }
-[data-t3plus-bot]:has([data-t3plus-bot-title].text-secondary-label) [data-t3plus-bot-top]::before {
+[data-t3plus-bot-tone~="secondary"] [data-t3plus-bot-top]::before {
   color: var(--secondary-label, var(--muted-foreground));
 }
-[data-t3plus-bot]:has([data-t3plus-bot-title].text-secondary-label\/70) [data-t3plus-bot-top]::before {
+[data-t3plus-bot-tone~="secondary70"] [data-t3plus-bot-top]::before {
   color: color-mix(in srgb, var(--secondary-label, var(--muted-foreground)) 70%, transparent);
 }
 /* Settled rows dim every child until hovered (rowSurfaceClassName "unsettle"). */
@@ -546,6 +551,12 @@ html[data-t3plus-glass] :is([data-chat-composer-surface="true"], [data-t3plus-su
 /* Hover, keyboard focus and the open thread bring it to full strength, as in T3. */
 [data-t3plus-bot]:is(:hover, :focus-visible, :focus-within, [aria-current="page"]) [data-t3plus-bot-top]::before {
   color: var(--foreground);
+}
+/* In T3's Working shelf a bot's name reads gray like T3's own running rows,
+   even while its thread is unread; hover, focus and the open thread still
+   bring it to full strength. */
+[data-t3plus-bot][data-sidebar-parent="shelf:working"]:not(:hover, :focus-visible, :focus-within, [aria-current="page"]) [data-t3plus-bot-top]::before {
+  color: color-mix(in srgb, var(--foreground) 75%, transparent);
 }
 
 /* Line 2: workload or next scheduled update, one line, truncated. */
@@ -645,10 +656,10 @@ html[data-t3plus-glass] :is([data-chat-composer-surface="true"], [data-t3plus-su
   inset: 0;
 }
 
-/* The face shows the state (animated while working, wide eyes when it needs
-   you, half-closed while waiting, happy when done, X on failure, eyes closed
-   when idle); T3's status slot shows its icon and time like every other row
-   (see "Status: icon and time"). */
+/* The face plays the working face while the routine runs or waits on its
+   sub-threads (botMood in bots.js) and is still otherwise; T3's status slot
+   shows its icon and time like every other row (see "Status: icon and time")
+   and the second line says what the routine is doing. */
 
 /* The breadcrumb keeps its repository crumb but replaces the raw marker with
    the same bot avatar and clean display label. */
@@ -718,17 +729,16 @@ html[data-t3plus-glass] :is([data-chat-composer-surface="true"], [data-t3plus-su
 
 /* ---------- Sidebar: Assistant group (src/assistantGroup.js) ---------- */
 
-/* T3's thread list is a flex column. Bot rows are ordered first with `order`.
-   T3's own items keep order 0 and T3's sequence, so the inbox follows the bots
-   and T3's Working / Snoozed / Settled shelves stay below. */
+/* T3's thread list is a flex column, ordered with `order`: the Assistant and
+   popped routines first (negative), T3's inbox and Working shelf (0, T3's own
+   sequence), the Routines section, then T3's Snoozed and Settled shelves
+   (data-t3plus-group="later"). */
 li[data-t3plus-group] {
   order: var(--t3plus-group-order, 0);
 }
 
-/* The Assistant's threads sit under it, indented like a folder's rows. */
-li[data-t3plus-group="item"] {
-  padding-inline-start: 0.75rem;
-}
+/* The Assistant's threads sit flush under it (no folder indent), so their
+   titles get the whole row. */
 
 /* Match T3's compact shelf padding on the row body, where its card padding
    lives. The stand-in uses the same inset when T3 has no row for the bot. */
@@ -740,8 +750,123 @@ li[data-t3plus-group="item"] > [data-sidebar-row][role="button"] > .relative.z-1
 
 /* Keep the Assistant close to its first visible thread, including the unread
    rows that remain beneath it while folded. Leave standalone bots unchanged. */
-ul:has(> li[data-t3plus-group="item"]:not([hidden])) > li[data-t3plus-group="header"] {
+li[data-t3plus-group="header"][data-t3plus-group-items] {
   padding-block-end: 0 !important;
+}
+
+/* "Routines": a header like T3's shelf headers (SidebarSectionHeader) that folds the section. */
+/* Matches T3's CollapsibleSectionHeader (ui/collapsible-section-header.tsx):
+   h-8 px-2 gap-2 text-xs font-medium, count font-normal tabular-nums at the
+   right beside a size-3 chevron, inside an mx-0.5 list item. */
+.t3plus-routines-header {
+  margin: 0.5rem 0.125rem 0;
+}
+
+.t3plus-routines-toggle {
+  display: flex;
+  width: 100%;
+  height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: var(--sidebar-muted-foreground, var(--muted-foreground));
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+
+.t3plus-routines-toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ring, var(--primary));
+}
+
+.t3plus-routines-toggle .t3plus-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex-shrink: 0;
+  transition: transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.t3plus-routines-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3plus-routines-spacer {
+  min-width: 0.5rem;
+  flex: 1;
+}
+
+.t3plus-routines-toggle[aria-expanded="false"] .t3plus-icon {
+  transform: rotate(-90deg);
+}
+
+.t3plus-routines-count {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Quiet and paused routines recede so the ones that want you stand out; hover,
+   focus and the open thread bring them back. A paused routine's face dims too. */
+li[data-t3plus-routine="quiet"] > :is([data-sidebar-row], .t3plus-standin-row),
+li[data-t3plus-routine="paused"] > :is([data-sidebar-row], .t3plus-standin-row) {
+  opacity: 0.62;
+  transition: opacity 120ms ease-out;
+}
+
+li[data-t3plus-routine] > :is([data-sidebar-row], .t3plus-standin-row):is(:hover, :focus-visible, :focus-within, [aria-current="page"]) {
+  opacity: 1;
+}
+
+/* T3 fades a thread it has already shown you to 70% while it works (Working,
+   Setting up), but not while it waits on its sub-threads, so running rows
+   flickered between two strengths. Working and waiting rows read the same. */
+[data-sidebar-row][role="button"].opacity-70 {
+  opacity: 1 !important;
+}
+
+/* The second line carries the state colour T3 uses for the same states. A
+   failed scheduled run has no T3 status icon, so this is its only signal. */
+li[data-t3plus-routine="attention"] [data-t3plus-bot-title]::after,
+li[data-t3plus-routine="attention"] .t3plus-standin-title {
+  color: var(--warning-foreground, #d97706);
+}
+li[data-t3plus-routine="failed"] [data-t3plus-bot-title]::after,
+li[data-t3plus-routine="failed"] .t3plus-standin-title {
+  color: var(--destructive, #ef4444);
+}
+
+/* A drawn routine row matches T3's bot rows: a read title's weight and colour,
+   full on hover or open, and the same 2px gap above the second line. */
+li[data-t3plus-group="routine"] .t3plus-standin-name {
+  font-weight: 400;
+  color: color-mix(in srgb, var(--foreground) 75%, transparent);
+}
+li[data-t3plus-group="routine"] .t3plus-standin-row:is(:hover, :focus-visible, [aria-current="page"]) .t3plus-standin-name {
+  color: var(--foreground);
+}
+li[data-t3plus-group="routine"] .t3plus-standin-title {
+  margin-top: 0.125rem;
+}
+
+li[data-t3plus-routine="paused"] .t3plus-bot-avatar {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  li[data-t3plus-routine] > :is([data-sidebar-row], .t3plus-standin-row),
+  .t3plus-routines-toggle .t3plus-icon {
+    transition: none;
+  }
 }
 
 .t3plus-icon {
@@ -817,6 +942,9 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
 }
 .t3plus-bot-summary-count[data-status="attention"] {
   color: var(--warning-foreground, #d97706);
+}
+.t3plus-bot-summary-count[data-status="question"] {
+  color: var(--info-foreground, var(--primary));
 }
 .t3plus-bot-summary-count[data-status="failed"] {
   color: var(--destructive, #ef4444);
@@ -937,6 +1065,9 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
 }
 .t3plus-standin-status[data-status="attention"] {
   color: var(--warning-foreground, #d97706);
+}
+.t3plus-standin-status[data-status="question"] {
+  color: var(--info-foreground, var(--primary));
 }
 .t3plus-standin-status[data-status="failed"] {
   color: var(--destructive, #ef4444);
@@ -1102,7 +1233,7 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
 }
 
 .t3plus-section :is(button, input):focus-visible,
-.t3plus-segment:has(input:focus-visible) {
+.t3plus-segment[data-focus-visible] {
   outline: 2px solid var(--ring, var(--primary));
   outline-offset: 2px;
 }
@@ -1161,7 +1292,7 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
   user-select: none;
 }
 
-.t3plus-segment:has(input:checked) {
+.t3plus-segment[data-checked] {
   color: var(--foreground);
   background: var(--background);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
@@ -1244,21 +1375,21 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
   line-height: 1.25rem;
 }
 
-.t3plus-wallpaper:has(input:checked) {
+.t3plus-wallpaper[data-checked] {
   border-color: var(--primary);
   box-shadow: 0 0 0 1px var(--primary);
 }
 
-.t3plus-wallpaper:has(input:checked) .t3plus-wallpaper-label {
+.t3plus-wallpaper[data-checked] .t3plus-wallpaper-label {
   color: var(--foreground);
 }
 
-.t3plus-wallpaper:has(input:checked) .t3plus-wallpaper-label::after {
+.t3plus-wallpaper[data-checked] .t3plus-wallpaper-label::after {
   content: "\2713";
   margin-left: auto;
 }
 
-.t3plus-wallpaper:has(input:focus-visible) {
+.t3plus-wallpaper[data-focus-visible] {
   outline: 2px solid var(--ring, var(--primary));
   outline-offset: 3px;
 }
@@ -1717,6 +1848,48 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
   height: 1.25rem;
 }
 
+/* Project profiles (Settings): one row per project, its name and key, then the profile choice. */
+.t3plus-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.t3plus-project {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem 0.75rem;
+}
+
+.t3plus-project-names {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 12rem;
+  flex-direction: column;
+}
+
+.t3plus-project-name {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.t3plus-project-key {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.t3plus-projects-empty[hidden],
+.t3plus-projects[hidden] {
+  display: none;
+}
+
 .t3plus-bot-editor-head {
   display: flex;
   align-items: center;
@@ -1788,7 +1961,7 @@ li[data-t3plus-group="header"] [data-t3plus-bot-title] {
   .t3plus-switch-thumb {
     background: ButtonText;
   }
-  .t3plus-segment:has(input:checked) {
+  .t3plus-segment[data-checked] {
     outline: 2px solid Highlight;
   }
 }
@@ -1803,20 +1976,38 @@ html[data-t3plus-backdrop] [data-workspace-area="conversation"] > .bg-background
   background-color: transparent !important;
 }
 
+/* T3's context strip under the composer (environment, checkout, branch,
+   access) is `surface-glass`: a square, full-width blurred rectangle. Over the
+   dither it shows as hard-edged bands. On the new-thread page nothing scrolls
+   behind it, so it goes clear; in a thread it keeps T3's glass over messages. */
+html[data-t3plus-backdrop] [data-chat-composer-overlay="true"].inset-0 [data-slot="composer-context-strip"] {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
 /* With the home widgets on, the hero is laid out top-down: app.js measures the
    headline, composer and widgets and sets --t3plus-hero-top so the whole block
    sits centered (slightly low) in the pane. T3's headline still hangs above
-   the composer stack. */
-html[data-t3plus-home] [data-chat-composer-overlay="true"]:is(.inset-0, .items-center) {
+   the composer stack. The overlay itself carries the marker and the variables:
+   an <html> attribute here restyled every element with T3's common
+   .items-center class on each switch to and from the new-thread page. */
+/* Registered non-inherited: each is read only by the element that carries it
+   (the overlay, the home cards), so a change stops there instead of restyling
+   every node under it. */
+@property --t3plus-hero-top { syntax: "*"; inherits: false; }
+@property --t3plus-home-width { syntax: "*"; inherits: false; }
+@property --t3plus-home-max-height { syntax: "*"; inherits: false; }
+[data-chat-composer-overlay="true"][data-t3plus-hero]:is(.inset-0, .items-center) {
   padding-top: var(--t3plus-hero-top, clamp(7rem, 18vh, 11rem));
 }
 /* Older T3: a centered flex row. */
-html[data-t3plus-home] [data-chat-composer-overlay="true"].items-center {
+[data-chat-composer-overlay="true"][data-t3plus-hero].items-center {
   align-items: flex-start !important;
 }
 /* Current T3 (flex column): its ::before spacer centers the composer; the
    padding above replaces it. */
-html[data-t3plus-home] [data-chat-composer-overlay="true"].inset-0::before {
+[data-chat-composer-overlay="true"][data-t3plus-hero].inset-0::before {
   display: none !important;
 }
 
@@ -1836,6 +2027,8 @@ html[data-t3plus-home] [data-chat-composer-overlay="true"].inset-0::before {
   transform: translateX(-50%);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Every row as tall as the tallest, so all cards match the pools. */
+  grid-auto-rows: 1fr;
   align-content: start;
   gap: 0.5rem;
   overflow-y: auto;
@@ -2050,6 +2243,11 @@ html[data-t3plus-glass] :is(.t3plus-w, [data-thread-details-card]) {
   fill: color-mix(in srgb, var(--destructive, #ef4444) 22%, transparent);
 }
 
+/* Every usable account at its 5-hour limit (homeData sessionModel.blocked). */
+.t3plus-w-band-session {
+  fill: color-mix(in srgb, var(--warning, #f59e0b) 32%, transparent);
+}
+
 .t3plus-w-line {
   fill: none;
   stroke: var(--pool-color, var(--primary));
@@ -2094,7 +2292,8 @@ html[data-t3plus-glass] :is(.t3plus-w, [data-thread-details-card]) {
 }
 
 .t3plus-w-now-label,
-.t3plus-w-refill {
+.t3plus-w-refill,
+.t3plus-w-session-label {
   position: absolute;
   top: -0.125rem;
   transform: translateX(-50%);
@@ -2109,6 +2308,14 @@ html[data-t3plus-glass] :is(.t3plus-w, [data-thread-details-card]) {
 .t3plus-w-now-label {
   top: auto;
   bottom: calc(100% - 0.375rem);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+/* The 5-hour limit band's label, at the foot of the band. */
+.t3plus-w-session-label {
+  bottom: 0.125rem;
+  color: var(--warning, #f59e0b);
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
@@ -2222,30 +2429,58 @@ html[data-t3plus-glass] :is(.t3plus-w, [data-thread-details-card]) {
   grid-column-end: span 3;
 }
 
+/* Each day is a square of dither pixels on the backdrop's pixel grid (the
+   shared --t3plus-dither-cell length): ::before is the level's color seen
+   through an 8x8 ordered-dither mask (dither.js bayerMaskUrl), so a busier day
+   lights more pixels, the busiest all of them. A faint wash keeps every
+   square's shape; the cell itself keeps the today and hover rings. */
 .t3plus-w-cell {
+  --t3plus-heat-color: color-mix(in srgb, var(--foreground) 22%, transparent);
+  --t3plus-heat-mask: var(--t3plus-heat-mask-0);
+  position: relative;
   display: block;
   aspect-ratio: 1;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--foreground) 7%, transparent);
-  background-image: var(--t3plus-dither, none);
-  background-size: calc(var(--t3plus-dither-cell, 2px) * 8) calc(var(--t3plus-dither-cell, 2px) * 8);
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+.t3plus-w-cell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--t3plus-heat-color);
+  -webkit-mask-image: var(--t3plus-heat-mask);
+  mask-image: var(--t3plus-heat-mask);
+  -webkit-mask-size: calc(var(--t3plus-dither-cell, 2px) * 8) calc(var(--t3plus-dither-cell, 2px) * 8);
+  mask-size: calc(var(--t3plus-dither-cell, 2px) * 8) calc(var(--t3plus-dither-cell, 2px) * 8);
   image-rendering: pixelated;
 }
 
 .t3plus-w-cell[data-level="1"] {
-  background-color: color-mix(in oklab, var(--primary, #3b82f6) 30%, transparent);
+  --t3plus-heat-color: var(--primary, #3b82f6);
+  --t3plus-heat-mask: var(--t3plus-heat-mask-1);
+  background: color-mix(in oklab, var(--primary, #3b82f6) 10%, transparent);
 }
 .t3plus-w-cell[data-level="2"] {
-  background-color: color-mix(in oklab, var(--primary, #3b82f6) 52%, transparent);
+  --t3plus-heat-color: var(--primary, #3b82f6);
+  --t3plus-heat-mask: var(--t3plus-heat-mask-2);
+  background: color-mix(in oklab, var(--primary, #3b82f6) 14%, transparent);
 }
 .t3plus-w-cell[data-level="3"] {
-  background-color: color-mix(in oklab, var(--primary, #3b82f6) 76%, transparent);
+  --t3plus-heat-color: var(--primary, #3b82f6);
+  --t3plus-heat-mask: var(--t3plus-heat-mask-3);
+  background: color-mix(in oklab, var(--primary, #3b82f6) 18%, transparent);
 }
 .t3plus-w-cell[data-level="4"] {
-  background-color: var(--primary, #3b82f6);
+  --t3plus-heat-color: var(--primary, #3b82f6);
+  --t3plus-heat-mask: var(--t3plus-heat-mask-4);
+  background: color-mix(in oklab, var(--primary, #3b82f6) 22%, transparent);
 }
 .t3plus-w-cell[data-future] {
-  background-color: transparent;
+  background: transparent;
+}
+.t3plus-w-cell[data-future]::before {
+  content: none;
 }
 .t3plus-w-cell[data-today] {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 55%, transparent);
@@ -2262,6 +2497,104 @@ html[data-t3plus-glass] :is(.t3plus-w, [data-thread-details-card]) {
     forced-color-adjust: none;
     background: Highlight;
   }
+  .t3plus-w-cell::before {
+    content: none;
+  }
+}
+
+/* ---------- Home Weather and Status cards (src/weather.js, src/homeStatus.js) ---------- */
+
+/* Both follow the pool cards: T3's header, one number row (.t3plus-w-big-num),
+   a 4.5rem body and, for Weather, the axis. The grid's rows are equal height
+   (.t3plus-home grid-auto-rows), so the cards line up with the pools. Type is
+   only what the other cards use: 0.75rem, 0.6875rem secondary, 0.625rem axis. */
+.t3plus-wx-cond {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3plus-wx-plot {
+  height: 4.5rem;
+  flex: none;
+}
+/* Every 2 hours: a 12x12 pixel icon at 2x and the temperature, over the
+   dithered temperature curve. */
+.t3plus-wx-col {
+  position: absolute;
+  top: 0.125rem;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.0625rem;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.t3plus-wx-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.t3plus-wx-col-temp {
+  font-weight: 500;
+  line-height: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Status: dot and name per service, then per device, four to a row. */
+.t3plus-st-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1rem;
+  gap: 0.125rem 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.t3plus-st-devices {
+  padding-top: 0.375rem;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.t3plus-st-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  cursor: default;
+}
+/* Up is T3's theme blue, like the rest of t3+'s home; down stays red. */
+.t3plus-st-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--primary, #3b82f6);
+}
+.t3plus-st-item[data-state="off"] .t3plus-st-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted-foreground) 70%, transparent);
+}
+.t3plus-st-item[data-state="down"] .t3plus-st-dot {
+  background: var(--destructive, #ef4444);
+}
+.t3plus-st-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3plus-st-item[data-state="off"] .t3plus-st-name {
+  color: var(--muted-foreground);
+}
+.t3plus-st-item[data-state="down"] .t3plus-st-name {
+  color: var(--destructive, #ef4444);
+}
+.t3plus-st-note {
+  margin: 0;
+  font-size: 0.6875rem;
 }
 
 /* ---------- Home tooltip and hover (src/homeTooltip.js) ---------- */
@@ -2447,132 +2780,196 @@ html[data-t3plus-compact-sidebar] [data-t3plus-logo-row] + * > :first-child {
 }
 
 /* ---------- Title-first thread rows ----------
-   T3's card row has up to three lines: project + status, title, and a meta
-   line (branch, worktree or environment, then T3's icons). With "Title first"
-   on, a grid re-flows them without moving anything in the DOM:
+   T3's card row has three lines: the top line (project and the status slot),
+   the title line (.mt-1) and a meta line (.mt-0.5: computer or worktree icon
+   and name, a PR link, then T3's agent icons). The top line is found by
+   position (:first-child, the line holding the status slot), never by
+   class: T3 Nightly gives the title line h-5 too. T3 Latest puts the project
+   icon, pin and name directly on the top line; Nightly wraps them, with a
+   spacer, in one flex div. With "Title first" on (the default), a grid
+   re-flows the lines without moving anything in the DOM:
      title ............................ status/time
-     [icon][pin] project · meta line .... icons
-   The first two lines become display: contents so their children land in the
-   grid; the meta line stays one flex item (its own leading icon, label and
-   icons keep T3's layout), so every meta-line shape works. Hover widens only
-   the status cell: the second line never moves. Bot rows keep their layout. */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) {
+     [icon][pin] project ......... [computer][PR] [agent]
+   The top and title lines become display: contents so their children land in
+   the grid; the meta line stays one flex item at the end of line 2, without
+   its name (the computer or branch, also in T3's hover card). Hover widens
+   only the status cell: the second line never moves. Bot rows keep their
+   layout. A Nightly layout that moves the title off its own line is left to
+   T3 (no rule matches it). */
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) {
   display: grid !important;
   /* icon | pin (empty when unpinned) | project | meta line | status */
-  grid-template-columns: auto auto minmax(0, max-content) minmax(0, 1fr) auto;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
   grid-template-rows: 1.25rem 1.25rem;
   row-gap: 0.125rem;
   align-items: center;
   height: auto !important;
 }
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.h-5, .mt-1) {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(:first-child, .mt-1) {
   display: contents !important;
 }
 /* Line 1: the title, then T3's status slot (time, or Snooze/Settle on hover). */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > [dir] {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > [dir] {
   grid-area: 1 / 1 / 2 / 5;
 }
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > .group\/sidebar-status-slot {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > .group\/sidebar-status-slot {
   grid-area: 1 / 5;
   justify-self: end;
   margin-left: 0.375rem;
 }
-/* Line 2: project icon and name... */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > :first-child:not(.truncate, .group\/sidebar-status-slot) {
+/* Line 2: project icon and name... (Latest: each on the top line) */
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > :first-child:not(.truncate, div, .group\/sidebar-status-slot) {
   grid-area: 2 / 1;
   margin-right: 0.375rem;
 }
 /* A pinned row's pin sits after the project icon (in T3 it is line 1's second child). */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > :nth-child(2):not(.truncate, .group\/sidebar-status-slot) {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > :nth-child(2):not(.truncate, div, .group\/sidebar-status-slot) {
   grid-area: 2 / 2;
   margin-right: 0.25rem;
 }
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > .truncate {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > .truncate {
   grid-area: 2 / 3;
-  max-width: 10rem;
 }
-/* ...then the meta line as one piece, after a dot. */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 {
+/* (Nightly: icon, pin and name in one flex div, kept whole) */
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > div:not(.group\/sidebar-status-slot) {
+  grid-area: 2 / 1 / 3 / 4;
+  min-width: 0;
+}
+/* ...then the meta line's icons at the end, without its name. */
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 {
   grid-area: 2 / 4 / 3 / 6;
+  justify-self: end;
   min-width: 0;
   margin-top: 0 !important;
+  margin-left: 0.375rem;
 }
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5::before {
-  content: "\00b7";
-  flex: none;
-  margin-left: 0.25rem;
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 > .truncate:not([aria-hidden="true"]),
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 > span:not([aria-hidden="true"]) > .truncate {
+  display: none !important;
 }
 /* Rows without a meta line: T3's icons sit at the end of line 2. */
-html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > :not([dir]) {
+html[data-t3plus-title-first] [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > :not([dir]) {
   grid-area: 2 / 4 / 3 / 6;
   justify-self: end;
 }
 
-/* ---------- The Assistant's threads: one line ----------
-   They all share the bot's project and run on the same computer, so T3's card
-   row is re-flowed into one line (a grid, nothing moved in the DOM):
-     title ........................ [agent icon] status/time
-   The project icon, pin and name, the branch and the computer icon are hidden;
-   T3's agent icon (the provider stack, last in its icon group) stays. More
-   specific than Title first, so these rows look the same either way. */
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) {
+/* ---------- The Assistant's threads (under its row) ----------
+   Rows under Home sit flush with it, no folder indent, so titles get the
+   whole width. With Title first, they are title-first rows like every
+   other thread, without the project name (they are all the Assistant's):
+     title ........................ status/time
+     [icon] .............. [computer] [agent]
+   With Title first off, they are one line: T3's card row is re-flowed into a
+   grid, nothing moved in the DOM:
+     [icon] title ................. [agent icon] status/time
+   The pin and project name, the branch and the computer icon are hidden;
+   T3's agent icon (the provider stack, last in its icon group) stays. */
+html[data-t3plus-title-first] li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > .truncate,
+html[data-t3plus-title-first] li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > .truncate {
+  display: none !important;
+}
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) {
   display: grid !important;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  /* face | title | agent icon | status */
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-rows: 1.25rem;
   row-gap: 0;
   column-gap: 0.375rem;
   align-items: center;
   height: auto !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.h-5, .mt-1, .mt-0\.5) {
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(:first-child, .mt-1, .mt-0\.5),
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > div:not(.group\/sidebar-status-slot) {
   display: contents !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .mt-1 > [dir]) > .h-5:has(> .group\/sidebar-status-slot) > :not(.group\/sidebar-status-slot),
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 > :not([aria-hidden="true"]) {
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > :not(.group\/sidebar-status-slot):not(img):not(div),
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > :not(img),
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5 > :not([aria-hidden="true"]) {
   display: none !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > [dir] {
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > img,
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > img {
   grid-area: 1 / 1;
+}
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-1 > [dir] {
+  grid-area: 1 / 2;
   max-width: none;
 }
 /* T3's icons (on the meta line, or the title line when there is no meta line). */
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.mt-1, .mt-0\.5) > [aria-hidden="true"]:not([dir]) {
-  grid-area: 1 / 2;
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.mt-1, .mt-0\.5) > [aria-hidden="true"]:not([dir]) {
+  grid-area: 1 / 3;
   margin: 0 !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.mt-1, .mt-0\.5) > [aria-hidden="true"]:not([dir]) > :not(:last-child) {
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :is(.mt-1, .mt-0\.5) > [aria-hidden="true"]:not([dir]) > :not(:last-child) {
   display: none !important;
 }
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .h-5 > .group\/sidebar-status-slot {
-  grid-area: 1 / 3;
+html:not([data-t3plus-title-first]) li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > :first-child > .group\/sidebar-status-slot {
+  grid-area: 1 / 4;
   justify-self: end;
   /* T3 keeps a 2rem slot for its hover buttons; here the time sits right after the icon. */
   min-width: 0 !important;
 }
-/* Title first puts a dot before the meta line; with the line folded away it must go too. */
-html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5::before {
-  content: none !important;
+
+/* T3 Nightly's card layout can place the title on the top line, inside the
+   flex div that holds the project icon, name and agent tokens. Home's rows
+   then stay one line, whatever Title first says:
+     [face] title ................. [agent icon] status/time */
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) {
+  display: grid !important;
+  /* face | title | agent icon | status */
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: 1.25rem;
+  row-gap: 0;
+  column-gap: 0.375rem;
+  align-items: center;
+  height: auto !important;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :is(:first-child, .mt-1, .mt-0\.5) {
+  display: contents !important;
+}
+/* The nested top-line wrapper is layout-only. Its project name and pin are
+   suppressed, while the project icon (the thread's face), the title and the
+   final agent token remain grid items. T3's status slot is a flex span on the
+   same line: it must never match these rules, or the Working, Done and time
+   indicators disappear. Lines below hold no title here; they are hidden. */
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) {
+  display: contents !important;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > :not([dir]):not([aria-hidden="true"]):not(img),
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > [aria-hidden="true"]:not(:last-child),
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :not(:first-child) > * {
   display: none !important;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > img {
+  grid-area: 1 / 1;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > [dir] {
+  grid-area: 1 / 2;
+  max-width: none;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > div:not(.group\/sidebar-status-slot) > [aria-hidden="true"]:last-child {
+  grid-area: 1 / 3;
+  margin: 0 !important;
+}
+html li[data-t3plus-group="item"] > [data-sidebar-row][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> :first-child > .group\/sidebar-status-slot):has(> :first-child [dir]) > :first-child > .group\/sidebar-status-slot {
+  grid-area: 1 / 4;
+  justify-self: end;
+  min-width: 0 !important;
 }
 
 /* ---------- The Assistant's threads outside the bots ----------
-   In a T3 shelf (Working while they run, Snoozed, Settled) or in the inbox (worker
-   threads), they keep T3's row and project icon but read as the Assistant's:
-   its name in place of the project name, and no branch. */
-[data-t3plus-via] > .relative.z-10 > .h-5 > [data-t3plus-via-label] {
+   In a T3 shelf (Working while they run, Snoozed, Settled) or in the inbox
+   (worker threads), they keep T3's card row, with its project icon (the
+   Assistant's face), title and environment line, and read as the Assistant's:
+   its name in place of the project name (assistantGroup.js rowProjectNameEl,
+   never the title). */
+[data-t3plus-via] [data-t3plus-via-label]:not([dir]) {
   font-size: 0 !important;
 }
-[data-t3plus-via] > .relative.z-10 > .h-5 > [data-t3plus-via-label]::before {
+[data-t3plus-via] [data-t3plus-via-label]:not([dir])::before {
   content: attr(data-t3plus-via-label);
   font-size: 0.75rem;
   line-height: 1rem;
-}
-[data-t3plus-via] > .relative.z-10 > .mt-0\.5 > :not([aria-hidden="true"]) {
-  display: none !important;
-}
-/* Title first: no dot before the empty branch. */
-html[data-t3plus-title-first] [data-sidebar-row][data-t3plus-via][role="button"]:not([data-t3plus-bot]) > .relative.z-10:has(> .h-5 > .group\/sidebar-status-slot):has(> .mt-1 > [dir]) > .mt-0\.5::before {
-  content: none;
 }
 
 /* ---------- Status: icon and time ----------
@@ -2680,6 +3077,93 @@ html[data-t3plus-settings] #t3plus-appearance {
 [data-thread-details-card][data-t3plus-tasks-layout] { height: var(--t3plus-tasks-height, 75dvh); }
 [data-t3plus-tasks-host] { display: flex; flex-direction: column; height: 100%; min-height: 100%; }
 [data-t3plus-tasks-host] > :not(.t3plus-tasks) { flex: none; }
+/* Shared details-widget chrome. Matches T3's own details sections: 8px
+   section padding, a 32px header row with an 11px medium muted label, ghost
+   icon buttons with 16px lucide icons and an 8% hover tint, 8px radii. */
+.t3plus-widget-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 2rem;
+  margin: 0 0 0.25rem;
+  padding-left: 0.625rem;
+}
+.t3plus-widget-head h3 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+.t3plus-widget-actions { flex: none; display: flex; align-items: center; gap: 0; }
+.t3plus-widget-actions .t3plus-icon-button,
+.t3plus-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  min-width: 1.75rem;
+  height: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: scale 100ms ease;
+}
+.t3plus-widget-actions .t3plus-icon-button:hover,
+.t3plus-icon-button:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
+.t3plus-icon-button:active:not(:disabled) { scale: 0.97; }
+.t3plus-widget-actions .t3plus-icon-button:disabled,
+.t3plus-icon-button:disabled { opacity: 0.64; cursor: default; background: transparent; color: var(--muted-foreground); }
+.t3plus-icon { display: block; width: 1rem; height: 1rem; flex: none; pointer-events: none; }
+.t3plus-icon-rotate-cw, .t3plus-icon-external-link { width: 0.875rem; height: 0.875rem; }
+@media (prefers-reduced-motion: reduce) { .t3plus-icon-button { transition: none; } }
+
+/* Summary line under each header: a large number (the home widgets' size)
+   beside a colored label and a muted second line. */
+.t3plus-widget-summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0 0 0.5rem;
+  padding: 0 0.625rem;
+}
+.t3plus-info-date time {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 0.5rem;
+  margin: 0;
+  min-width: 0;
+}
+.t3plus-widget-big {
+  grid-row: 1 / 3;
+  color: var(--foreground);
+  font-size: 1.375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.t3plus-widget-label, .t3plus-widget-sub { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t3plus-widget-label { color: var(--foreground); font-size: 0.75rem; font-weight: 600; line-height: 1rem; }
+.t3plus-widget-sub { color: var(--muted-foreground); font-size: 0.6875rem; line-height: 1rem; }
+
 .t3plus-tasks {
   display: flex;
   flex-direction: column;
@@ -2687,43 +3171,21 @@ html[data-t3plus-settings] #t3plus-appearance {
   min-height: 12rem;
   min-width: 0;
   overflow: hidden;
-  margin-top: 0.375rem;
-  padding: 0.5rem 0.75rem 0.375rem;
-  border-top: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
+  padding: 0.5rem 0.5rem 0.375rem;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   color: var(--foreground);
   font-size: 0.75rem;
+  position: relative;
 }
-.t3plus-tasks-head {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 0.25rem;
-}
-.t3plus-tasks-head h3 {
-  margin: 0;
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-.t3plus-tasks-heading-link { color: inherit; text-decoration: none; }
-.t3plus-tasks-heading-link:hover,
-.t3plus-tasks-heading-link:focus-visible { text-decoration: underline; text-underline-offset: 2px; }
-.t3plus-tasks-actions { display: flex; align-items: center; gap: 0.375rem; }
-.t3plus-tasks-refresh { min-width: 1.75rem; min-height: 1.75rem; padding: 0; border: 0; border-radius: 0.375rem; background: none; font: inherit; font-size: 1rem; cursor: pointer; }
-.t3plus-tasks-refresh:hover { background: var(--accent); }
-.t3plus-tasks-refresh:disabled { opacity: 0.5; cursor: default; }
-.t3plus-tasks-link {
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  text-decoration: none;
-}
-.t3plus-tasks-link:hover,
-.t3plus-tasks-link:focus-visible {
-  color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+/* Counts sit inline in the header: the list keeps all remaining height. */
+.t3plus-tasks-head h3 { display: flex; align-items: baseline; gap: 0.375rem; }
+.t3plus-tasks-count { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.t3plus-tasks-overdue { font-variant-numeric: tabular-nums; }
+.t3plus-tasks-overdue::before { content: "·"; margin-right: 0.375rem; color: var(--muted-foreground); }
+.t3plus-tasks-notices { flex: none; display: flex; flex-direction: column; }
+.t3plus-tasks-notices:empty { display: none; }
+.t3plus-tasks-notices > .t3plus-tasks-message, .t3plus-tasks-notices > .t3plus-tasks-signin { margin-inline: 0.625rem; }
+.t3plus-tasks-empty { animation: t3plus-task-fade 220ms ease-out; }
 .t3plus-tasks-list {
   display: flex;
   flex-direction: column;
@@ -2731,7 +3193,7 @@ html[data-t3plus-settings] #t3plus-appearance {
   flex: 1 1 0;
   min-height: 0;
   margin: 0;
-  padding: 0;
+  padding: 0 0.25rem 0 0.125rem;
   overflow: auto;
   list-style: none;
 }
@@ -2750,6 +3212,8 @@ html[data-t3plus-settings] #t3plus-appearance {
 .t3plus-tasks-signin:hover { background: var(--accent); }
 .t3plus-tasks-signin:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .t3plus-task {
+  --t3plus-task-color: var(--muted-foreground, #8e8e93);
+  position: relative;
   flex: none;
   display: grid;
   grid-template-columns: 1.75rem minmax(0, 1fr) 1.75rem;
@@ -2757,19 +3221,43 @@ html[data-t3plus-settings] #t3plus-appearance {
   gap: 0.125rem 0.25rem;
   min-width: 0;
   padding: 0.375rem 0;
-  border-top: 1px solid color-mix(in srgb, var(--border) 38%, transparent);
 }
-.t3plus-task:first-child { border-top: 0; }
-.t3plus-task:not(:has(.t3plus-task-check)) { grid-template-columns: minmax(0, 1fr) 1.75rem; }
+.t3plus-task-group { --t3plus-task-color: var(--muted-foreground, #8e8e93); flex: none; display: flow-root; min-width: 0; }
+:is(.t3plus-task, .t3plus-task-group)[data-task-group="schoolwork"] { --t3plus-task-color: var(--info-foreground, #0a84ff); }
+:is(.t3plus-task, .t3plus-task-group)[data-task-group="job"] { --t3plus-task-color: var(--warning, #ff9f0a); }
+:is(.t3plus-task, .t3plus-task-group)[data-task-group="personal"] { --t3plus-task-color: var(--success-foreground, #30d158); }
+/* Day groups in a date range: overdue in red, today bright, later days muted. */
+.t3plus-task-group[data-day="overdue"] { --t3plus-task-color: var(--destructive-foreground, #ff453a); }
+.t3plus-task-group:is([data-day="today"], [data-closed="completed"]) { --t3plus-task-color: var(--foreground); }
+/* Reminders insets its hairline separators to the text column. */
+.t3plus-task::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 2rem;
+  right: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  pointer-events: none;
+}
+.t3plus-task-group + .t3plus-task::before, .t3plus-tasks-list > .t3plus-task:first-child::before { display: none; }
+/* data-unmarked: an open task with no check or lock; data-linked: one with a source link (taskWidgets.js). */
+.t3plus-task[data-unmarked] { grid-template-columns: minmax(0, 1fr) 1.75rem; }
+.t3plus-task[data-unmarked]::before { left: 0; }
 .t3plus-task-category {
   grid-column: 1 / -1;
-  margin: 0.375rem 0 0.375rem;
-  color: var(--muted-foreground);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0.125rem;
+  padding-inline: 0.5rem 0.375rem;
+  color: var(--t3plus-task-color);
   font-size: 0.6875rem;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1rem;
 }
-.t3plus-task:first-child .t3plus-task-category { margin-top: 0; }
+.t3plus-task-category-count { color: var(--muted-foreground); font-weight: 500; font-variant-numeric: tabular-nums; }
+.t3plus-task-group:first-child .t3plus-task-category { margin-top: 0; }
 .t3plus-task-controls button,
 .t3plus-task-editor select {
   min-width: 0;
@@ -2785,28 +3273,131 @@ html[data-t3plus-settings] #t3plus-appearance {
   padding: 0.25rem 0.375rem;
 }
 .t3plus-task-controls { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; min-width: 0; }
-.t3plus-task:not(:has(.t3plus-task-check)) .t3plus-task-controls { grid-column: 1 / -1; }
-.t3plus-task-editor { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.25rem 0; color: var(--muted-foreground); font-size: 0.6875rem; }
-.t3plus-task-category-select { flex: 1; min-width: 0; }
-.t3plus-task-check, .t3plus-task-options { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: 0.375rem; padding: 0; background: transparent; color: var(--muted-foreground); font: inherit; cursor: pointer; }
-.t3plus-task-check:hover, .t3plus-task-options:hover { background: var(--accent); color: var(--foreground); }
-.t3plus-task-check > span { width: 0.875rem; height: 0.875rem; border: 1px solid currentColor; border-radius: 0.25rem; }
-.t3plus-task[aria-busy="true"] .t3plus-task-check > span { border-style: dotted; }
-.t3plus-task-options { font-size: 1rem; }
+.t3plus-task[data-unmarked] .t3plus-task-controls { grid-column: 1 / -1; }
+.t3plus-task-editor { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem 0.5rem; padding: 0.25rem 0 0.125rem 2rem; color: var(--muted-foreground); font-size: 0.6875rem; animation: t3plus-task-editor-in 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+.t3plus-task[data-unmarked] .t3plus-task-editor { padding-left: 0; }
+@keyframes t3plus-task-editor-in { from { opacity: 0; transform: translateY(-3px); } }
+/* Tomorrow and Dismiss: quiet until hovered; Dismiss ("not doing it") turns faintly red. */
+:is(.t3plus-task-tomorrow, .t3plus-task-dismiss) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 1.75rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.4375rem;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--background) 45%, transparent);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+.t3plus-task-dismiss:hover:not(:disabled) {
+  color: var(--destructive-foreground, #ff453a);
+  border-color: color-mix(in srgb, var(--destructive-foreground, #ff453a) 35%, transparent);
+  background: color-mix(in srgb, var(--destructive-foreground, #ff453a) 10%, transparent);
+}
+.t3plus-task-tomorrow:hover:not(:disabled) { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 8%, transparent); }
+:is(.t3plus-task-tomorrow, .t3plus-task-dismiss) .t3plus-icon { width: 0.75rem; height: 0.75rem; }
+/* Work on this (in the menu) / Starting / Open thread (on the row): one compact pill. */
+:is(.t3plus-task-controls, .t3plus-task-editor-actions) .t3plus-task-work {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  min-height: 1.5rem;
+  padding: 0.1875rem 0.5rem 0.1875rem 0.4375rem;
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+:is(.t3plus-task-controls, .t3plus-task-editor-actions) .t3plus-task-work:hover:not(:disabled) { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 8%, transparent); }
+/* With Work on this, the menu's actions take a full line: it on the left, Tomorrow and Dismiss on the right, same shape as theirs. */
+.t3plus-task-editor-actions[data-work] { flex: 1 0 100%; }
+.t3plus-task-editor-actions .t3plus-task-work { margin-right: auto; min-height: 1.75rem; padding: 0.25rem 0.5rem 0.25rem 0.4375rem; border: 1px solid color-mix(in srgb, var(--border) 65%, transparent); border-radius: 0.375rem; background: color-mix(in srgb, var(--background) 45%, transparent); color: var(--foreground); font: inherit; font-size: 0.6875rem; line-height: 1.25; cursor: pointer; }
+.t3plus-task-work .t3plus-icon { width: 0.75rem; height: 0.75rem; flex: none; }
+.t3plus-task-work[data-status="starting"]:disabled { opacity: 1; }
+/* One-shot motion only (task motion never loops): the sparkle turns in as Starting appears. */
+.t3plus-task-work[data-status="starting"] .t3plus-icon { color: var(--t3plus-task-color); animation: t3plus-task-work-start 700ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes t3plus-task-work-start { from { opacity: 0.2; transform: scale(0.5) rotate(-90deg); } }
+.t3plus-task-work-status { display: inline-flex; align-items: center; gap: 0.25rem; padding-left: 0.3125rem; border-left: 1px solid color-mix(in srgb, var(--border) 80%, transparent); font-weight: 500; }
+.t3plus-task-work-status::before { content: ""; width: 0.375rem; height: 0.375rem; border-radius: 50%; background: currentColor; }
+.t3plus-task-work[data-status="working"] .t3plus-task-work-status { color: var(--info-foreground, #0a84ff); }
+.t3plus-task-work-status { animation: t3plus-task-work-status-in 220ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes t3plus-task-work-status-in { from { opacity: 0; transform: translateX(-3px); } }
+.t3plus-task-work[data-status="attention"] { border-color: color-mix(in srgb, var(--warning, #ff9f0a) 45%, transparent); }
+.t3plus-task-work[data-status="attention"] .t3plus-task-work-status { color: var(--warning, #ff9f0a); }
+.t3plus-task-work[data-status="failed"] .t3plus-task-work-status { color: var(--destructive-foreground, #ff453a); }
+.t3plus-task-category-select { flex: 1 1 7rem; min-width: 0; }
+.t3plus-task-editor-actions { display: flex; flex: none; gap: 0.375rem; margin-left: auto; }
+.t3plus-task-check, .t3plus-task-options { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: 0.5rem; padding: 0; background: transparent; color: var(--muted-foreground); font: inherit; cursor: pointer; }
+.t3plus-task-options:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
+/* Reminders' ring: the category color, filling in while the completion saves. */
+.t3plus-task-check > span {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 1rem;
+  height: 1rem;
+  border: 1.5px solid color-mix(in srgb, var(--t3plus-task-color) 80%, transparent);
+  border-radius: 50%;
+  transition: background-color 120ms ease, border-color 120ms ease, scale 120ms ease;
+}
+.t3plus-task-check > span > svg { width: 0.625rem; height: 0.625rem; stroke-width: 3.5; color: #fff; opacity: 0; scale: 0.3; transition: opacity 100ms ease, scale 260ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.t3plus-task-check:active:not(:disabled) > span { scale: 0.9; }
+.t3plus-task-check:hover > span { background: color-mix(in srgb, var(--t3plus-task-color) 22%, transparent); }
+.t3plus-task[aria-busy="true"] .t3plus-task-check > span {
+  border-color: var(--t3plus-task-color);
+  background: radial-gradient(circle, var(--t3plus-task-color) 0 0.25rem, transparent 0.28rem);
+}
+.t3plus-task-options { opacity: 0.55; transition: opacity 120ms ease; }
+/* A source link (book for homework, envelope for email) sits left of the options button. */
+.t3plus-task[data-linked] { grid-template-columns: 1.75rem minmax(0, 1fr) 1.75rem 1.75rem; }
+.t3plus-task[data-unmarked][data-linked] { grid-template-columns: minmax(0, 1fr) 1.75rem 1.75rem; }
+.t3plus-task-link { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; color: var(--t3plus-task-color); text-decoration: none; }
+.t3plus-task-link .t3plus-icon { width: 0.875rem; height: 0.875rem; }
+.t3plus-task-link:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
+.t3plus-task-link:focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 1px; }
+.t3plus-task:is(:hover, :focus-within) .t3plus-task-options, .t3plus-task-options[aria-expanded="true"] { opacity: 1; }
+@media (hover: none) { .t3plus-task-options { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .t3plus-task-check > span, .t3plus-task-options { transition: none; } }
+/* MyCourses rows: no checkbox; a dashed ring says it closes on its own. */
+.t3plus-task-lock { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; cursor: help; }
+.t3plus-task-lock::after {
+  content: "";
+  box-sizing: border-box;
+  width: 1rem;
+  height: 1rem;
+  border: 1.5px dashed color-mix(in srgb, var(--t3plus-task-color) 55%, transparent);
+  border-radius: 50%;
+}
+/* Homework (MyCourses coursework): a small book at the start of the due line. */
+.t3plus-task-homework { display: inline-flex; vertical-align: -0.1875rem; margin-right: 0.3125rem; color: var(--t3plus-task-color); text-decoration: none; border-radius: 0.25rem; }
+.t3plus-task-homework .t3plus-icon { width: 0.8125rem; height: 0.8125rem; }
+a.t3plus-task-homework:hover { color: var(--foreground); }
 .t3plus-task-controls button { cursor: pointer; overflow-wrap: anywhere; }
 .t3plus-task-controls button { text-align: start; }
 .t3plus-task-controls button:hover { background: var(--accent); }
 .t3plus-tasks :is(button, select, input, a):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.t3plus-tasks :is(button, select, input):disabled { opacity: 0.55; cursor: default; }
+.t3plus-tasks :is(button, select, input):disabled { opacity: 0.64; cursor: default; }
 .t3plus-task-thread { color: var(--muted-foreground); font-size: 0.6875rem; overflow-wrap: anywhere; }
-.t3plus-task-main { min-width: 0; padding-top: 0.25rem; }
+.t3plus-task-main { min-width: 0; padding-top: 0.1875rem; }
+/* An inline span, so the check-off strikethrough sweeps line by line. */
+.t3plus-task-title-text {
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 58% / 0 1px;
+  transition: background-size 300ms cubic-bezier(0.65, 0, 0.35, 1) 90ms, color 220ms ease 120ms;
+}
 .t3plus-task-title {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-  line-height: 1.4;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
 }
 .t3plus-task-meta,
 .t3plus-tasks-message {
@@ -2818,75 +3409,284 @@ html[data-t3plus-settings] #t3plus-appearance {
   overflow-wrap: anywhere;
 }
 .t3plus-task-meta { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.5; }
-.t3plus-task-source { display: block; max-width: 100%; width: fit-content; min-height: 1.5rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted-foreground); font-size: 0.6875rem; line-height: 1.5rem; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; }
-.t3plus-task-source:hover { color: var(--foreground); }
+.t3plus-task-source { display: block; max-width: 100%; width: fit-content; margin-top: 0.25rem; padding: 0 0.4375rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-radius: 999px; background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--muted-foreground); font-size: 0.625rem; line-height: 1.125rem; text-decoration: none; }
+.t3plus-task-source:hover { background: color-mix(in srgb, var(--foreground) 14%, transparent); color: var(--foreground); }
 .t3plus-task[data-expanded="true"] .t3plus-task-title { display: block; }
 .t3plus-task[data-expanded="true"] .t3plus-task-meta { white-space: normal; }
-.t3plus-task-status-overdue { color: var(--destructive, #ef4444); }
+.t3plus-task-status-overdue { color: var(--destructive-foreground, #ff453a); }
 
-/* ---------- Family Immich details widget ---------- */
-.t3plus-immich {
+/* Filters: one segmented control. The pill slides to the pressed segment;
+   Done, a different kind of view, sits behind a hairline. */
+.t3plus-tasks-filters {
+  position: relative;
   flex: none;
+  display: grid;
+  grid-template-columns: repeat(var(--t3plus-filter-count, 5), minmax(0, 1fr));
+  margin: 0 0.25rem 0.375rem;
+  padding: 2px;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.t3plus-tasks-filters[hidden] { display: none; }
+.t3plus-tasks-filter-pill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / var(--t3plus-filter-count, 5));
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.16), inset 0 0 0 0.5px color-mix(in srgb, var(--foreground) 10%, transparent);
+  transform: translateX(calc(var(--t3plus-filter-index, 0) * 100%));
+  transition: transform 260ms cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: none;
+}
+.t3plus-tasks-filter {
+  position: relative;
+  z-index: 1;
   min-width: 0;
-  padding: 0.55rem 0.7rem 0.6rem;
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+.t3plus-tasks-filter:hover, .t3plus-tasks-filter[aria-pressed="true"] { color: var(--foreground); }
+.t3plus-tasks-filter[data-task-filter="done"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.4375rem;
+  bottom: 0.4375rem;
+  border-left: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  transition: opacity 160ms ease;
+}
+.t3plus-tasks-filter[aria-pressed="true"]::before, .t3plus-tasks-filter[aria-pressed="true"] + .t3plus-tasks-filter::before { opacity: 0; }
+
+/* Counts roll like an odometer: fewer drops in from above. */
+.t3plus-tasks-head :is(.t3plus-tasks-count, .t3plus-tasks-overdue)[data-tick]:not([hidden]) { display: inline-block; animation: t3plus-task-tick 280ms cubic-bezier(0.23, 1, 0.32, 1); }
+.t3plus-tasks-head [data-tick="up"] { --t3plus-tick-from: 0.4em; }
+@keyframes t3plus-task-tick { from { opacity: 0.15; transform: translateY(var(--t3plus-tick-from, -0.4em)); } }
+
+/* Rows arriving: one at a time after a refresh; staggered after a filter switch. */
+@keyframes t3plus-task-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes t3plus-task-in-switch { from { opacity: 0; transform: translateY(4px); } }
+@keyframes t3plus-task-fade { from { opacity: 0; } }
+.t3plus-tasks-list > [data-enter] { animation: t3plus-task-in 280ms cubic-bezier(0.23, 1, 0.32, 1) both; }
+.t3plus-tasks-list[data-switch] > li:not([data-exit]) { animation: t3plus-task-in-switch 240ms cubic-bezier(0.23, 1, 0.32, 1) both; animation-delay: calc(var(--t3plus-i, 14) * 14ms); }
+
+/* Leaving. Complete: the ring fills, a check pops in, a line sweeps through the
+   title, then the row folds away. Dismiss: the row slides off to the side.
+   Reopen (Done view): it slides back the other way. */
+.t3plus-tasks-list > [data-exit] { pointer-events: none; }
+.t3plus-task[data-exit="complete"] .t3plus-task-check > span {
+  border-color: var(--t3plus-task-color);
+  background: var(--t3plus-task-color);
+  animation: t3plus-task-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.t3plus-task[data-exit="complete"] .t3plus-task-check > span > svg { opacity: 1; scale: 1; }
+.t3plus-task[data-exit="complete"] .t3plus-task-title-text { background-size: 100% 1px; color: var(--muted-foreground); }
+.t3plus-task[data-exit="complete"] :is(.t3plus-task-meta, .t3plus-task-source, .t3plus-task-options) { opacity: 0.5; transition: opacity 200ms ease 120ms; }
+@keyframes t3plus-task-pop { 45% { scale: 1.22; } }
+.t3plus-task:is([data-exit="dismiss"], [data-exit="reopen"]) { opacity: 0; transition: opacity 170ms ease-out, transform 200ms cubic-bezier(0.23, 1, 0.32, 1); }
+.t3plus-task[data-exit="dismiss"] { transform: translateX(0.875rem); }
+.t3plus-task[data-exit="reopen"] { transform: translateX(-0.875rem); }
+.t3plus-tasks-list > [data-exit-phase="collapse"] {
+  overflow: hidden;
+  padding-block: 0;
+  opacity: 0;
+  transition: height 200ms cubic-bezier(0.65, 0, 0.35, 1), padding 200ms cubic-bezier(0.65, 0, 0.35, 1), opacity 140ms ease-out, transform 200ms ease;
+}
+.t3plus-tasks-list > [data-exit-phase="fade"] { opacity: 0; transition: opacity 150ms linear; }
+
+/* "3 without a due date": the way back from a date range to All. */
+.t3plus-tasks-footnote { flex: none; padding: 0.375rem 0 0.25rem 1.75rem; }
+.t3plus-tasks-footnote button {
+  padding: 0.125rem 0.375rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+.t3plus-tasks-footnote button:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
+
+/* Done view: closed rows with a filled (done) or hollow (dismissed) mark. */
+.t3plus-task-closed { grid-template-columns: 1.75rem minmax(0, 1fr) auto; }
+.t3plus-task-closed-mark { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; }
+.t3plus-task-closed-mark > svg {
+  box-sizing: border-box;
+  width: 1rem;
+  height: 1rem;
+  padding: 0.1875rem;
+  border-radius: 50%;
+  stroke-width: 3.5;
+}
+.t3plus-task-closed[data-closed="completed"] .t3plus-task-closed-mark > svg { background: color-mix(in srgb, var(--t3plus-task-color) 80%, transparent); color: #fff; }
+.t3plus-task-closed[data-closed="dismissed"] .t3plus-task-closed-mark > svg { padding: 0.125rem; border: 1.5px solid color-mix(in srgb, var(--muted-foreground) 45%, transparent); color: var(--muted-foreground); }
+.t3plus-task-closed .t3plus-task-title-text { color: var(--muted-foreground); }
+.t3plus-task-closed[data-closed="completed"] .t3plus-task-title-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); }
+.t3plus-task-reopen {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.5rem;
+  margin-top: 0.125rem;
+  padding: 0 0.4375rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.t3plus-task-reopen .t3plus-icon { width: 0.75rem; height: 0.75rem; }
+.t3plus-task:is(:hover, :focus-within) .t3plus-task-reopen { opacity: 1; }
+.t3plus-task-reopen:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); }
+@media (hover: none) { .t3plus-task-reopen { opacity: 1; } }
+
+/* Undo: a small glass pill over the list's foot, with a draining timer line. */
+.t3plus-tasks-toast-region { position: absolute; left: 0.5rem; right: 0.5rem; bottom: 0.5rem; z-index: 2; pointer-events: none; }
+.t3plus-tasks[data-toast] .t3plus-tasks-list { padding-bottom: 2.75rem; }
+.t3plus-tasks-toast {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.5rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--popover, var(--background)) 86%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.26), 0 1px 2px rgb(0 0 0 / 0.18);
+  font-size: 0.6875rem;
+  pointer-events: auto;
+}
+.t3plus-tasks-toast[data-fresh] { animation: t3plus-task-toast-in 280ms cubic-bezier(0.23, 1, 0.32, 1); }
+.t3plus-tasks-toast[data-leaving] { opacity: 0; transform: translateY(6px) scale(0.98); transition: opacity 150ms ease-in, transform 150ms ease-in; }
+@keyframes t3plus-task-toast-in { from { opacity: 0; transform: translateY(8px) scale(0.97); } }
+.t3plus-tasks-toast-mark { flex: none; display: grid; place-items: center; width: 1rem; height: 1rem; border-radius: 50%; background: var(--success-foreground, #30d158); color: #fff; }
+.t3plus-tasks-toast[data-kind="dismiss"] .t3plus-tasks-toast-mark { background: color-mix(in srgb, var(--muted-foreground) 55%, transparent); }
+.t3plus-tasks-toast-mark > svg { width: 0.625rem; height: 0.625rem; stroke-width: 3.5; }
+.t3plus-tasks-toast-text { flex: 1; min-width: 0; overflow: hidden; color: var(--muted-foreground); white-space: nowrap; text-overflow: ellipsis; }
+.t3plus-tasks-toast-text b { color: var(--foreground); font-weight: 600; }
+.t3plus-tasks-undo {
+  flex: none;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: 0.4375rem;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
   color: var(--foreground);
-  font-size: 0.75rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  cursor: pointer;
 }
-.t3plus-immich-head { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; min-width: 0; }
-.t3plus-immich-head h3 { margin: 0; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.01em; }
-.t3plus-immich-link { color: var(--muted-foreground); font-size: 0.6875rem; white-space: nowrap; }
-.t3plus-immich-link:hover, .t3plus-immich-link:focus-visible { color: var(--foreground); }
-.t3plus-immich-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.3rem; margin-top: 0.45rem; }
-.t3plus-immich-photo { display: block; min-width: 0; color: inherit; text-decoration: none; }
-.t3plus-immich-thumb { display: block; overflow: hidden; min-width: 0; aspect-ratio: var(--t3plus-photo-ratio, 1.2); border-radius: 0.36rem; background: color-mix(in srgb, var(--muted) 22%, transparent); }
-.t3plus-immich-thumb img { display: block; width: 100%; height: 100%; aspect-ratio: inherit; object-fit: cover; }
-.t3plus-immich-thumb-placeholder { display: block; width: 100%; height: 100%; background: color-mix(in srgb, var(--muted) 25%, transparent); }
-.t3plus-immich-photo-date { display: block; overflow: hidden; margin-top: 0.18rem; color: var(--muted-foreground); font-size: 0.625rem; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
-.t3plus-immich-message { margin: 0.45rem 0 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
-.t3plus-immich-status { display: flex; align-items: center; gap: 0.3rem; margin: 0.45rem 0 0; color: var(--muted-foreground); font-size: 0.625rem; line-height: 1.2; }
-.t3plus-immich-status::before { content: ""; width: 0.36rem; height: 0.36rem; flex: none; border-radius: 50%; background: var(--muted-foreground); }
-.t3plus-immich-status-online::before { background: var(--success, #65c18c); }
-.t3plus-immich-status-degraded::before { background: var(--warning, #e3ae5b); }
-.t3plus-immich-status-offline::before, .t3plus-immich-status-stale::before { background: var(--destructive, #ef6f75); }
-.t3plus-immich :is(a):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 0.2rem; }
-@media (max-width: 340px) {
-  .t3plus-immich-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.t3plus-tasks-undo:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 16%, transparent); }
+.t3plus-tasks-undo:active:not(:disabled) { scale: 0.97; }
+.t3plus-tasks-toast-timer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+  transform-origin: left;
+  animation: t3plus-task-toast-timer linear forwards;
 }
-/* Read-only agenda/weather share the native details glass; no extra fill layer.
+@keyframes t3plus-task-toast-timer { to { transform: scaleX(0); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .t3plus-tasks-filter-pill, .t3plus-tasks-filter, .t3plus-task-title-text, .t3plus-task-check > span > svg, .t3plus-tasks-list > li { transition: none; }
+  .t3plus-tasks-list > li, .t3plus-tasks-head [data-tick], .t3plus-tasks-toast, .t3plus-task-editor, .t3plus-tasks-empty, .t3plus-task[data-exit] .t3plus-task-check > span, .t3plus-task-work .t3plus-icon, .t3plus-task-work-status { animation: none !important; }
+  .t3plus-task:is([data-exit="dismiss"], [data-exit="reopen"]) { transform: none; }
+  .t3plus-tasks-list > li[data-exit-phase="fade"] { opacity: 0; transition: opacity 150ms linear; }
+  .t3plus-tasks-toast-timer { display: none; }
+}
+@media (forced-colors: active) {
+  .t3plus-tasks-filter[aria-pressed="true"] { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .t3plus-task-lock::after { border-color: CanvasText; }
+  .t3plus-tasks-toast { border-color: CanvasText; }
+}
+
+/* The read-only agenda shares the native details glass; no extra fill layer.
    A bounded footprint leaves the task list as the scrolling content region. */
 .t3plus-assistant-info { flex: none; min-width: 0; color: var(--foreground); font-size: 0.6875rem; line-height: 1.2; }
-.t3plus-info-card { position: relative; min-width: 0; padding: 0.375rem 0.75rem; border-top: 1px solid color-mix(in srgb, var(--border) 58%, transparent); overflow: hidden; }
-.t3plus-info-calendar { padding-block: 0.5rem; }
-.t3plus-info-card header { display: flex; align-items: center; justify-content: space-between; gap: 0.25rem; min-width: 0; }
-.t3plus-info-card h3 { margin: 0; font-size: 0.75rem; font-weight: 600; }
-.t3plus-info-actions { display: flex; align-items: center; gap: 0.25rem; min-width: 0; }
+.t3plus-info-card { position: relative; min-width: 0; padding: 0.5rem 0.5rem 0.625rem; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
+.t3plus-info-card > .t3plus-info-message { margin-inline: 0.625rem; }
 .t3plus-info-card a { color: var(--muted-foreground); text-decoration: none; overflow-wrap: anywhere; }
 .t3plus-info-card a:hover { color: var(--foreground); text-decoration: underline; }
 .t3plus-info-card button { min-width: 1.5rem; min-height: 1.5rem; padding: 0 0.25rem; font: inherit; color: inherit; background: transparent; border: 0; border-radius: 0.375rem; cursor: pointer; }
 .t3plus-info-card button:hover { background: var(--accent); }
 .t3plus-info-card button:disabled { opacity: 0.45; cursor: default; }
 .t3plus-info-card :is(button, a):focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.t3plus-info-agenda { list-style: none; margin: 0.375rem 0 0; padding: 0; max-height: 12.5rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.t3plus-info-agenda { list-style: none; display: flex; flex-direction: column; gap: 0.25rem; margin: 0; padding: 0; max-height: 12.5rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 @media (max-height: 600px) {
   .t3plus-info-agenda { max-height: 6rem; }
 }
-.t3plus-info-agenda li { min-width: 0; line-height: 1.4; padding: 0.25rem 0; }
-.t3plus-info-calendar header { align-items: flex-start; }
-.t3plus-info-calendar h3 { min-width: 0; line-height: 1.4; }
-.t3plus-info-calendar h3 > a { color: var(--foreground); }
-.t3plus-info-clock { display: block; color: var(--muted-foreground); font-size: 0.6875rem; font-weight: 400; margin-top: 0.125rem; }
-.t3plus-info-day-nav { flex: none; gap: 0; }
-.t3plus-info-day-nav button { width: 1.5rem; height: 1.75rem; font-size: 1.125rem; color: var(--muted-foreground); }
-.t3plus-info-event-body { min-width: 0; border-left: 2px solid var(--border); padding-left: 0.5rem; }
-.t3plus-info-calendar .t3plus-info-event { font-size: 0.75rem; }
-.t3plus-info-calendar .t3plus-info-meta { font-size: 0.6875rem; white-space: normal; overflow-wrap: anywhere; margin-top: 0.125rem; }
+.t3plus-info-agenda li { flex: none; min-width: 0; line-height: 1.3; }
+/* Apple Calendar widget in T3's type scale: the weekday is red for today,
+   events are tinted capsules with a calendar-color bar. */
+.t3plus-info-calendar { --t3plus-cal-accent: var(--destructive-foreground, #ff453a); }
+.t3plus-info-calendar .t3plus-info-date { min-width: 0; color: var(--foreground); border-radius: 0.375rem; text-decoration: none; }
+.t3plus-info-calendar .t3plus-info-date:hover { color: var(--foreground); text-decoration: none; }
+.t3plus-info-date[data-today] .t3plus-info-weekday { color: var(--t3plus-cal-accent); }
+.t3plus-info-date:hover .t3plus-info-month { color: var(--foreground); }
+.t3plus-info-clock { flex: none; align-self: flex-end; color: var(--muted-foreground); font-size: 0.6875rem; line-height: 1rem; text-align: end; white-space: nowrap; }
+.t3plus-info-stale { color: var(--warning-foreground, #ffd60a); }
+.t3plus-info-event-body {
+  --t3plus-event: var(--t3plus-event-color, var(--info, #0a84ff));
+  position: relative;
+  min-width: 0;
+  padding: 0.375rem 0.625rem 0.375rem 0.875rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--t3plus-event) 18%, transparent);
+}
+.t3plus-info-event-body::before {
+  content: "";
+  position: absolute;
+  left: 0.3125rem;
+  top: 0.375rem;
+  bottom: 0.375rem;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--t3plus-event);
+}
+.t3plus-info-agenda li[data-all-day] .t3plus-info-event-body { background: color-mix(in srgb, var(--t3plus-event) 34%, transparent); }
+.t3plus-info-agenda li[data-past] { opacity: 0.5; }
+.t3plus-info-calendar .t3plus-info-event { color: color-mix(in srgb, var(--t3plus-event) 22%, var(--foreground)); font-size: 0.75rem; font-weight: 500; line-height: 1rem; }
+.t3plus-info-calendar .t3plus-info-meta { color: color-mix(in srgb, var(--t3plus-event) 30%, var(--muted-foreground)); font-size: 0.6875rem; line-height: 1rem; white-space: normal; overflow-wrap: anywhere; }
+@media (forced-colors: active) {
+  .t3plus-info-event-body { border-left: 3px solid CanvasText; }
+  .t3plus-info-event-body::before { display: none; }
+}
 .t3plus-info-calendar ol:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .t3plus-info-event { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .t3plus-info-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t3plus-info-meta, .t3plus-info-message { color: var(--muted-foreground); font-size: 0.625rem; }
 .t3plus-info-message { margin: 0.25rem 0; overflow-wrap: anywhere; line-height: 1.25; }
-[data-t3plus-tasks-host]:has(> .t3plus-assistant-info) > .t3plus-tasks { flex: 1 1 10rem; }
+/* The calendar card is inserted before the tasks (draftDetails.js). */
+[data-t3plus-tasks-host] > .t3plus-assistant-info ~ .t3plus-tasks { flex: 1 1 10rem; }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   [data-thread-details-card] { background: var(--card, #111) !important; }
@@ -2922,11 +3722,13 @@ html[data-t3plus-settings] #t3plus-appearance {
 }
 
 /* On the new-thread page the widgets under the composer already show both
-   pools, so the thread details leave usage limits out. */
-html[data-t3plus-home] [data-thread-details-card] section[aria-label="Usage limits"] {
+   pools, so the thread details leave usage limits out (app.js marks the
+   section). Not html[data-t3plus-home] ... section[aria-label]: Chrome then
+   restyled every element with an aria-label on each page switch. */
+section[data-t3plus-usage-hidden] {
   display: none !important;
 }
-/* The details card is 280 px wide: a smaller number and one tight line. */
+/* The details card is 320 px wide (see Thread details above): a smaller number and one tight line. */
 .t3plus-details-pool .t3plus-w-pool-head {
   gap: 0.3rem;
   font-size: 0.6875rem;
@@ -2958,4 +3760,42 @@ html[data-t3plus-home] [data-thread-details-card] section[aria-label="Usage limi
    the <img> keeps T3's src. */
 html[data-t3plus-demo] img[data-t3plus-demo-badge] {
   content: var(--t3plus-demo-badge);
+}
+
+/* ---------- The Assistant's draft: a greeting for a headline ----------
+   assistantHome.js copies T3's headline classes onto .t3plus-greeting. T3's own
+   headline stays below it, trimmed to its project picker so the project can
+   still be switched ("picker"); the "or start without a project" line is
+   hidden ("hidden"). The hero's children are reordered with CSS only. */
+.group\/draft-hero[data-t3plus-greeting="host"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+}
+.group\/draft-hero > .t3plus-greeting {
+  order: -1;
+}
+.group\/draft-hero > h1[data-t3plus-greeting="picker"] {
+  flex-direction: row !important;
+  font-size: 0.875rem !important;
+  line-height: 1.25rem !important;
+  color: var(--muted-foreground);
+}
+h1[data-t3plus-greeting="picker"] > span:first-child,
+h1[data-t3plus-greeting="picker"] > span:last-child > span:not(.min-w-0) {
+  display: none !important;
+}
+h1[data-t3plus-greeting="picker"] > span:last-child {
+  font-size: inherit !important;
+  letter-spacing: normal !important;
+}
+p[data-t3plus-greeting="hidden"] {
+  display: none !important;
+}
+h1[data-t3plus-greeting="picker"] [data-draft-project-trigger] {
+  color: var(--muted-foreground);
+}
+h1[data-t3plus-greeting="picker"] [data-draft-project-trigger]:is(:hover, :focus-visible, [data-popup-open]) {
+  color: var(--foreground);
 }

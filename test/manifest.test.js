@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { T3_SELECTORS } from "../src/config.js";
 // The shipped setup, not the test fixture (test/support/register.mjs).
-import { FEED_BASE, IMMICH, T3_ORIGIN, TASKS_BASE } from "../src/personal.js?shipped";
+import { FEED_BASE, T3_ORIGIN, TASKS_BASE } from "../src/personal.js?shipped";
 
 const css = await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8");
 const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
@@ -19,9 +19,13 @@ test("manifest is MV3, storage-only, runs only on T3 and grants every origin t3+
     assert.match(permission, /^https:\/\/[a-z0-9.-]+\/\*$/, "whole origins only, never <all_urls>");
     return new URL(permission).origin;
   });
-  for (const url of [FEED_BASE, TASKS_BASE, IMMICH.feedEndpoint, IMMICH.imageEndpoint].filter(Boolean)) {
+  for (const url of [FEED_BASE, TASKS_BASE].filter(Boolean)) {
     assert.ok(granted.includes(new URL(url).origin), `no host permission for ${url}`);
   }
+});
+
+test("nothing outside T3 can message t3+", () => {
+  assert.equal(manifest.externally_connectable, undefined);
 });
 
 test("the manifest pins the extension key, so every build has the same extension ID", () => {
@@ -42,7 +46,7 @@ test("home chart surfaces use the shared dither pixel grid", () => {
   assert.match(css, /\.t3plus-w-dither\s*\{[^}]*image-rendering:\s*pixelated/);
   assert.match(css, /\[data-t3plus-dithered\][^{]*\.t3plus-w-area/, "the SVG fill hides once the canvas paints");
   assert.match(css, /\[data-t3plus-usage-plot\]\[data-t3plus-dithered\] > svg path/, "T3's Usage chart hides its own fills only once painted");
-  assert.match(css, /\.t3plus-w-cell[\s\S]*background-size:\s*calc\(var\(--t3plus-dither-cell/);
+  assert.match(css, /\.t3plus-w-cell::before \{[^}]*mask-image: var\(--t3plus-heat-mask\);[^}]*mask-size: calc\(var\(--t3plus-dither-cell, 2px\) \* 8\)/, "heatmap days are dither pixels on the shared grid");
   assert.match(css, /\.t3plus-profile-dot[\s\S]*image-rendering:\s*pixelated/);
   assert.match(css, /shape-rendering:\s*crispEdges/);
 });
@@ -81,10 +85,17 @@ test("background vs glass: the image and gradient are a backdrop layer; the comp
   assert.match(css, /@media \(prefers-reduced-transparency: reduce\)/);
 });
 
-test("content.css animates only bot faces (stepped sprites, off under reduced motion) and keeps fallbacks", () => {
-  assert.deepEqual([...css.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1]), ["t3plus-bot-sprite"]);
+test("content.css animates only bot faces and the task widget (off under reduced motion) and keeps fallbacks", () => {
+  // Bot faces are stepped sprites, the fallback for their animated PNGs. The task widget's row enter/exit, count
+  // and toast motion are short one-shot keyframes named t3plus-task-*.
+  const keyframes = [...css.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1]);
+  assert.equal(keyframes[0], "t3plus-bot-sprite");
+  assert.ok(keyframes.slice(1).every((name) => name.startsWith("t3plus-task-")), keyframes.join(" | "));
   const animations = [...css.matchAll(/animation\s*:\s*([^;]+);/g)].map((m) => m[1].trim());
-  assert.ok(animations.every((a) => a === "none" || /^t3plus-bot-sprite .*steps\(/.test(a)), animations.join(" | "));
+  assert.ok(animations.every((a) => a === "none" || a === "none !important" || /^t3plus-bot-sprite .*steps\(/.test(a) || /^t3plus-task-[\w-]+( [\d.]+ms| [\w-]+(\([^)]*\))?)*$/.test(a)), animations.join(" | "));
+  assert.ok(!/infinite/.test(animations.filter((a) => a.startsWith("t3plus-task-")).join(" ")), "task motion never loops");
+  const reduced = css.slice(css.lastIndexOf("@media (prefers-reduced-motion: reduce) {\n  .t3plus-tasks-filter-pill"));
+  assert.match(reduced, /\.t3plus-tasks-list > li, [^{]*\.t3plus-tasks-toast[^{]*\{ animation: none !important; \}/);
   assert.match(css, /prefers-reduced-motion: reduce\)\s*\{\s*\.t3plus-bot-avatar\[data-animated\]::before,[^}]*animation:\s*none/);
   assert.doesNotMatch(css, /feTurbulence/);
   assert.match(css, /@media \(forced-colors: active\)/);

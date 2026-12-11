@@ -88,7 +88,7 @@ test("a marked bot row is decorated in place; untagged rows and row order are un
   assert.equal(botRow.querySelector(".sr-only").textContent, BOT.title);
   const title = botRow.querySelector(`[${T3PLUS.botTitleAttr}]`);
   assert.equal(title.textContent, BOT.title, "T3's visible title text is not rewritten");
-  assert.equal(title.getAttribute(T3PLUS.botTitleAttr), "Working on your request", "live row status supplies workload without a feed");
+  assert.equal(title.getAttribute(T3PLUS.botTitleAttr), "Running now", "live row status supplies the state without a feed");
   assert.equal(botRow.querySelector("[data-t3plus-bot-top]").getAttribute("data-t3plus-bot-name"), "Orchestrator");
   botRow.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
   assert.equal(clicks, 1);

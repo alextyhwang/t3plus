@@ -13,6 +13,10 @@
   keep it out of commits, logs and output.
 - Read-only toward T3: no private RPC, no writes to T3, no DOM moves of React-owned
   rows. Feature notes are in `docs/`.
+- T3 serves two web builds with different sidebar row markup, Latest (`app.t3.codes`)
+  and Nightly (`nightly.app.t3.codes`). Find a row's lines by position, never by
+  Tailwind class, and run `node tools/liveRows.mjs` on a tab of each before changing
+  row CSS (`docs/setup.md`, Live tests).
 
 ## Releasing
 

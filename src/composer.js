@@ -1,4 +1,5 @@
 import { T3_SELECTORS, T3PLUS } from "./config.js";
+import { syncAttr } from "./dom.js";
 
 /**
  * Writes the theme onto <html>. The backdrop and glass rules in content.css
@@ -6,15 +7,16 @@ import { T3_SELECTORS, T3PLUS } from "./config.js";
  * the new elements match the same selectors on their first paint.
  */
 export function applyComposerTheme(doc, theme) {
+  // Only changes are written: every variable on <html> is inherited by the
+  // whole page, and the theme is re-applied on each render (every thread open).
   const root = doc.documentElement;
   for (const [name, value] of Object.entries(theme.vars)) {
-    if (value === null) root.style.removeProperty(name);
-    else root.style.setProperty(name, value);
+    if (value === null) {
+      if (root.style.getPropertyValue(name) !== "") root.style.removeProperty(name);
+    } else if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
   }
-  if (theme.mode) root.setAttribute(T3PLUS.modeAttr, theme.mode);
-  else root.removeAttribute(T3PLUS.modeAttr);
-  if (theme.glass) root.setAttribute(T3PLUS.glassAttr, "");
-  else root.removeAttribute(T3PLUS.glassAttr);
+  syncAttr(root, T3PLUS.modeAttr, theme.mode || null);
+  syncAttr(root, T3PLUS.glassAttr, theme.glass ? "" : null);
 }
 
 /**

@@ -64,3 +64,33 @@ test("thread details pool follows the Home widgets setting and is cleaned up on 
   app.stop();
   assert.equal(doc.querySelector(`[${T3PLUS.detailsPoolAttr}]`), null);
 });
+
+test("on the new-thread page usage limits are hidden by a mark on T3's section, not a rule keyed on <html>", async () => {
+  const hero = `<div data-chat-composer-overlay="true" class="absolute inset-0"><div data-chat-composer-stack="true"></div></div>`;
+  const dom = createDom("/draft/d1", detailsHtml("Claude Opus 5.5, High") + hero);
+  const doc = dom.window.document;
+  const { app } = createApp(dom);
+  await app.start();
+  app.watcher.flush();
+  const section = doc.querySelector('section[aria-label="Usage limits"]');
+  assert.ok(doc.documentElement.hasAttribute(T3PLUS.homeAttr));
+  assert.equal(section.hasAttribute(T3PLUS.usageHiddenAttr), true);
+  // Leaving the new-thread page shows them again.
+  doc.querySelector("[data-chat-composer-overlay]").className = "absolute inset-x-0 bottom-0";
+  app.watcher.flush();
+  assert.equal(section.hasAttribute(T3PLUS.usageHiddenAttr), false);
+  // A section T3 renders after the switch is marked from the observer callback, before paint.
+  doc.querySelector("[data-chat-composer-overlay]").className = "absolute inset-0";
+  app.watcher.flush();
+  const late = section.cloneNode(true);
+  late.removeAttribute(T3PLUS.usageHiddenAttr);
+  section.replaceWith(late);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(late.hasAttribute(T3PLUS.usageHiddenAttr), true);
+  app.stop();
+  assert.equal(doc.querySelector(`[${T3PLUS.usageHiddenAttr}]`), null);
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8");
+  assert.match(css, /section\[data-t3plus-usage-hidden\] \{\s*display: none !important;/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, ""), /html\[data-t3plus-home\]/, "no rule keyed on <html>'s home attribute");
+});

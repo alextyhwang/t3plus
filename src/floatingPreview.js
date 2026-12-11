@@ -3,16 +3,33 @@ import { createBuilder, setText } from "./dom.js";
 
 const GAP = 12;
 const BAR_HEIGHT = 36;
-// Expanded mode sits high in the chat column between T3's sidebar and any
-// right-side thread details. The cap keeps the conversation and composer
-// visible below it instead of covering the whole canvas.
-const EXPANDED_MAX_HEIGHT = 420;
+const COMPACT_MAX_WIDTH = 400;
+// Below this width the ratio lock gives way: the frame keeps a usable width
+// and accepts bars rather than shrinking the controls away.
+const MIN_WIDTH = 180;
+/** Used only when T3's frame carries no readable size. */
+export const FALLBACK_ASPECT = 16 / 9;
+// T3 sets the frame height to round(width / source ratio). A common ratio that
+// reproduces that rounding is the exact one (16:10 for a 1280x800 tab).
+const COMMON_ASPECTS = [16 / 10, 16 / 9, 4 / 3, 3 / 2, 21 / 9];
 const VARS = ["x", "y", "width", "height", "controls-width"].map((name) => `--t3plus-preview-${name}`);
 const intersects = (a, b) => a.left < b.right && a.right > b.left;
 
+/** The browser tab's width/height ratio from T3's inline frame size. T3 lays
+ * the mini player out from the stream's own viewport (useBrowserMiniPlayerSource
+ * in ThreadPreviewMiniPlayer.tsx), so this is the remote page's ratio. */
+export function previewAspect(width, height) {
+  if (!(width > 0 && height > 0)) return FALLBACK_ASPECT;
+  return COMMON_ASPECTS.find((ratio) => Math.abs(width / ratio - height) <= 0.5) ?? width / height;
+}
+
 /** Viewport coordinates in, viewport coordinates out. The bar sits just above
- * the returned browser frame. No change to the remote browser's viewport. */
-export function floatingPreviewLayout({ bounds, conversation, viewport, composer, findBar, details, mode, aspect = 16 / 10, scaleX = 1, scaleY = 1 }) {
+ * the returned browser frame. The frame is the largest box that shows the page
+ * at `aspect`, plus T3's own `chrome` strip inside the frame (CSS px), without
+ * letterboxing, right-aligned in the available area. Expanded mode is bounded
+ * only by the header, composer, find bar and thread details. No change to the
+ * remote browser's viewport. */
+export function floatingPreviewLayout({ bounds, conversation, viewport, composer, findBar, details, mode, aspect = FALLBACK_ASPECT, chrome = 0, scaleX = 1, scaleY = 1 }) {
   let left = Math.max(bounds.left, conversation.left, viewport.left) + GAP * scaleX;
   // T3's thread-details card floats over the conversation rather than reducing
   // its width. Expanded mode reserves that card; compact mode docks below it.
@@ -20,14 +37,17 @@ export function floatingPreviewLayout({ bounds, conversation, viewport, composer
   let right = Math.min(bounds.right, conversation.right, viewport.right, detailsLeft) - GAP * scaleX;
   let top = Math.max(bounds.top, conversation.top, viewport.top) + GAP * scaleY;
   let bottom = Math.min(bounds.bottom, conversation.bottom, viewport.bottom) - GAP * scaleY;
+  // Page width per page height on screen, and T3's strip below the page.
+  const ratio = Math.max(0.1, aspect) * scaleX / scaleY;
+  const strip = Math.max(0, chrome) * scaleY;
   if (mode === "compact" && Number.isFinite(detailsLeft)) {
     const dockRight = Math.min(bounds.right - GAP * scaleX, conversation.right - GAP * scaleX, viewport.right - GAP * scaleX, details.right);
-    const dockLeft = Math.max(left, dockRight - Math.min(400 * scaleX, details.width));
+    const dockLeft = Math.max(left, dockRight - Math.min(COMPACT_MAX_WIDTH * scaleX, details.width));
     const dockTop = Math.max(top, details.bottom + GAP * scaleY, findBar?.height > 0 && intersects(findBar, { left: dockLeft, right: dockRight }) ? findBar.bottom + GAP * scaleY : top);
     const dockBottom = composer?.height > 0 && composer.bottom > dockTop && intersects(composer, { left: dockLeft, right: dockRight }) ? Math.min(bottom, composer.top - GAP * scaleY) : bottom;
-    // If the details card or keyboard leaves no useful page below it, retain
-    // the compact position beside the card until space returns.
-    if (dockRight - dockLeft >= 180 * scaleX && dockBottom - dockTop >= (BAR_HEIGHT + 64) * scaleY) {
+    // If the details card or keyboard leaves no room below it for a page at
+    // least MIN_WIDTH wide at its own ratio, stay beside the card until it does.
+    if (dockRight - dockLeft >= MIN_WIDTH * scaleX && (dockBottom - dockTop - BAR_HEIGHT * scaleY - strip) * ratio >= MIN_WIDTH * scaleX) {
       left = dockLeft;
       right = dockRight;
       top = dockTop;
@@ -41,11 +61,11 @@ export function floatingPreviewLayout({ bounds, conversation, viewport, composer
   const availableWidth = right - left;
   const availableHeight = bottom - top - BAR_HEIGHT * scaleY;
   // There is no safe room for controls. Leave T3's own layout in charge.
-  if (availableWidth < 180 * scaleX || availableHeight < scaleY) return null;
-  const width = mode === "expanded" ? availableWidth : Math.min(400 * scaleX, availableWidth);
-  const height = mode === "expanded"
-    ? Math.min(availableHeight, EXPANDED_MAX_HEIGHT * scaleY)
-    : Math.min(availableHeight, width / Math.max(0.1, aspect * scaleX / scaleY));
+  if (availableWidth < MIN_WIDTH * scaleX || availableHeight < scaleY) return null;
+  const maxWidth = mode === "expanded" ? availableWidth : Math.min(COMPACT_MAX_WIDTH * scaleX, availableWidth);
+  // Height-limited: narrow the frame to the page's ratio instead of leaving bars.
+  const width = Math.max(Math.min(maxWidth, (availableHeight - strip) * ratio), Math.min(maxWidth, MIN_WIDTH * scaleX));
+  const height = Math.min(availableHeight, width / ratio + strip);
   return { x: right - width, y: top + BAR_HEIGHT * scaleY, width, height };
 }
 
@@ -73,6 +93,13 @@ export function createFloatingPreview({ win, doc }) {
       sync();
     });
   }
+  // Scrolling and resizing move a preview t3+ already decorates. With none,
+  // they change nothing here: chat scrolling (streaming autoscroll included)
+  // would otherwise query the page every frame. New previews are found by the
+  // app's DOM check, which also follows window resizes.
+  const onViewport = () => {
+    if (records.size) schedule();
+  };
   function clearLayout(record) {
     record.frame.removeAttribute(T3PLUS.floatingAttr);
     record.frame.removeAttribute("data-t3plus-preview-narrow");
@@ -106,7 +133,7 @@ export function createFloatingPreview({ win, doc }) {
     const toolbar = h("div", { [T3PLUS.previewToolbarAttr]: "", [T3PLUS.ownedAttr]: "", role: "group", "aria-label": "Browser preview presentation" }, [
       h("span", { class: "t3plus-preview-caption", text: "Browser" }), toggle,
     ]);
-    const record = { frame, close, controls, drag, column, canvas, toggle, toolbar, key: identity(frame), observed: [] };
+    const record = { frame, close, controls, drag, column, canvas, toggle, toolbar, key: identity(frame), observed: [], chrome: 0 };
     const isControl = (target) => toolbar.contains(target) || controls.contains(target);
     record.onPointer = (event) => {
       if (!frame.hasAttribute(T3PLUS.floatingAttr)) return;
@@ -157,8 +184,11 @@ export function createFloatingPreview({ win, doc }) {
     const composer = canvas.querySelector(S.composerStack) ?? canvas.querySelector(S.composerSurface) ?? canvas.querySelector(S.composerOverlay);
     const findBar = canvas.querySelector(S.threadFindBar);
     const details = column.querySelector(S.previewThreadDetails);
+    // T3's server surface stacks the page canvas's box over its control strip.
+    const surface = frame.querySelector(S.serverBrowserSurface);
+    const page = surface?.querySelector(S.serverBrowserCanvas)?.parentElement;
     // Only geometry-bearing nodes: no attribute observer on streaming chat text.
-    const observed = [frame, frame.parentElement, canvas, column, conversation, composer, findBar, details, controls, ...doc.querySelectorAll(S.sidebarGap)].filter(Boolean);
+    const observed = [frame, frame.parentElement, canvas, column, conversation, composer, findBar, details, controls, page, ...doc.querySelectorAll(S.sidebarGap)].filter(Boolean);
     if (observed.length !== record.observed.length || observed.some((node, index) => record.observed[index] !== node)) {
       record.resize?.disconnect();
       record.mutations.disconnect();
@@ -177,13 +207,17 @@ export function createFloatingPreview({ win, doc }) {
     const bounds = frame.parentElement.getBoundingClientRect();
     const scaleX = frame.parentElement.clientWidth > 0 && bounds.width > 0 ? bounds.width / frame.parentElement.clientWidth : 1;
     const scaleY = frame.parentElement.clientHeight > 0 && bounds.height > 0 ? bounds.height / frame.parentElement.clientHeight : 1;
-    const nativeWidth = Number.parseFloat(frame.style.width);
-    const nativeHeight = Number.parseFloat(frame.style.height);
+    // The strip is whatever the surface shows besides the page box. Keep the
+    // last reading while the page box is collapsed (squeezed).
+    const surfaceBox = surface?.getBoundingClientRect();
+    const pageBox = page && page !== surface ? page.getBoundingClientRect() : null;
+    if (surfaceBox?.height > 0 && pageBox?.height > 0) record.chrome = Math.max(0, surfaceBox.height - pageBox.height) / scaleY;
     const layout = conversation && !column.matches(S.chatColumnHidden) && floatingPreviewLayout({
       bounds, conversation: conversation.getBoundingClientRect(), viewport: viewportRect,
       composer: composer?.getBoundingClientRect(), findBar: findBar?.getBoundingClientRect(),
       details: details?.getBoundingClientRect(),
-      mode: modeOf(record), aspect: nativeWidth > 0 && nativeHeight > 0 ? nativeWidth / nativeHeight : undefined, scaleX, scaleY,
+      mode: modeOf(record), aspect: previewAspect(Number.parseFloat(frame.style.width), Number.parseFloat(frame.style.height)),
+      chrome: record.chrome, scaleX, scaleY,
     });
     if (!layout) {
       clearLayout(record);
@@ -230,19 +264,43 @@ export function createFloatingPreview({ win, doc }) {
     start() {
       if (running) return;
       running = true;
-      win.addEventListener("resize", schedule, { passive: true });
-      win.addEventListener("scroll", schedule, { passive: true, capture: true });
-      win.visualViewport?.addEventListener("resize", schedule);
-      win.visualViewport?.addEventListener("scroll", schedule);
+      win.addEventListener("resize", onViewport, { passive: true });
+      win.addEventListener("scroll", onViewport, { passive: true, capture: true });
+      win.visualViewport?.addEventListener("resize", onViewport);
+      win.visualViewport?.addEventListener("scroll", onViewport);
       sync();
     },
     sync,
+    /** The lowest bottom `card` (a thread-details card) can have while a
+     * compact browser preview still fits below it at the card's width (up to
+     * COMPACT_MAX_WIDTH) and the page's own ratio, or null when no browser
+     * preview t3+ manages shares its chat column. Tall details content, such
+     * as the Assistant's tasks, ends here so the preview is not pushed beside
+     * the card. Viewport coordinates; read after sync() measured T3's strip. */
+    dockLimit(card) {
+      if (!running || !card?.isConnected) return null;
+      const record = [...records.values()].find((r) => r.frame.isConnected && r.column.contains(card));
+      const details = record?.column.querySelector(S.previewThreadDetails);
+      const conversation = record?.canvas.querySelector(S.conversationArea);
+      if (!details?.contains(card) || !conversation) return null;
+      const area = details.getBoundingClientRect();
+      const own = card.getBoundingClientRect();
+      const viewportBottom = (win.visualViewport?.offsetTop ?? 0) + (win.visualViewport?.height ?? win.innerHeight);
+      let bottom = Math.min(record.frame.parentElement.getBoundingClientRect().bottom, conversation.getBoundingClientRect().bottom, viewportBottom) - GAP;
+      const width = Math.min(COMPACT_MAX_WIDTH, area.width);
+      const composer = (record.canvas.querySelector(S.composerStack) ?? record.canvas.querySelector(S.composerSurface) ?? record.canvas.querySelector(S.composerOverlay))?.getBoundingClientRect();
+      if (composer?.height > 0 && intersects(composer, { left: area.right - width, right: area.right })) bottom = Math.min(bottom, composer.top - GAP);
+      const aspect = previewAspect(Number.parseFloat(record.frame.style.width), Number.parseFloat(record.frame.style.height));
+      const needed = GAP + BAR_HEIGHT + width / aspect + record.chrome;
+      // The details area may pad the card; the dock is measured from the area.
+      return Math.floor(bottom - needed - Math.max(0, area.bottom - own.bottom));
+    },
     stop() {
       running = false;
-      win.removeEventListener("resize", schedule);
-      win.removeEventListener("scroll", schedule, true);
-      win.visualViewport?.removeEventListener("resize", schedule);
-      win.visualViewport?.removeEventListener("scroll", schedule);
+      win.removeEventListener("resize", onViewport);
+      win.removeEventListener("scroll", onViewport, true);
+      win.visualViewport?.removeEventListener("resize", onViewport);
+      win.visualViewport?.removeEventListener("scroll", onViewport);
       if (animationFrame !== null) win.cancelAnimationFrame(animationFrame);
       animationFrame = null;
       for (const timer of focusTimers) win.clearTimeout(timer);

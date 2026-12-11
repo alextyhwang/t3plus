@@ -42,7 +42,9 @@ export function normalizeSettings(raw) {
       profiles: bool(sidebar.profiles, d.sidebar.profiles),
       bots: bool(sidebar.bots, d.sidebar.bots),
       compactHeader: bool(sidebar.compactHeader, d.sidebar.compactHeader),
-      titleFirst: bool(sidebar.titleFirst, d.sidebar.titleFirst),
+      // Settings older than v3 had Title first off by default, and a reinstall
+      // could save that default; v3 turns it on once, then the choice sticks.
+      titleFirst: Number(source.version) >= 3 ? bool(sidebar.titleFirst, d.sidebar.titleFirst) : d.sidebar.titleFirst,
     },
     home: {
       widgets: bool(home.widgets, d.home.widgets),

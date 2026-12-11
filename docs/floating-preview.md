@@ -2,11 +2,15 @@
 
 When T3 renders a floating **browser** preview, t3+ starts it in compact mode
 directly below the thread-details card, aligned with its width (up to 400px).
-**Expand** uses the upper chat column between the sidebar and thread details,
-with a bounded height; **Compact** returns it below the card. Without thread
+**Expand** uses the chat column between the sidebar and thread details, down
+to the composer; **Compact** returns it below the card. Without thread
 details, compact mode uses the top-right of the chat. If there is too little
-room below the card, it falls back beside it to keep the page and controls
-usable. The native close (X), open-in-right-panel
+room below the card for a page at least 180px wide, it falls back beside it to
+keep the page and controls usable. In Assistant threads, whose details card holds
+Tasks and Calendar, the card ends early while a browser preview is open so the
+preview fits below it at the card's width (`dockLimit` in
+`src/floatingPreview.js`); it keeps at least 240px, and returns to full height
+when the preview closes. The native close (X), open-in-right-panel
 and supported pop-out controls stay visible. Closing dismisses the floating
 view through T3's own button; it does not close the underlying browser tab.
 
@@ -15,6 +19,35 @@ change its URL, tab ID, browser viewport, controller, input handlers or session
 state. Page clicks, scrolling, typing, touch, file choosers and browser dialogs
 remain T3's responsibility. Only the frame's drag and resize gestures are
 disabled. Device previews and previews already in the right panel are unchanged.
+
+## Aspect ratio
+
+Both modes keep the browser tab's own aspect ratio, so the page fills the frame
+with no letterbox bars. t3+ fits the largest box with that ratio into the
+available area: when the height is the limit, the frame narrows rather than
+leaving bars, and it stays right-aligned.
+
+- **Ratio source.** T3 lays its mini player out from the stream's viewport
+  (`useBrowserMiniPlayerSource` in ThreadPreviewMiniPlayer.tsx) and sets the
+  frame's inline `width`/`height` to `width x round(width / ratio)`. t3+ reads
+  that inline size and snaps it to a common ratio (16:10, 16:9, 4:3, 3:2, 21:9)
+  when one reproduces T3's rounding; other ratios are used as measured. The
+  painted canvas agrees: an agent-browser live view is a 1280x800 tab, its
+  floating frame is 320x200 and its canvas 240x150, all 16:10. Locking to the
+  tab's ratio is what removes the bars; a 16:9 frame would bring them back.
+  16:9 is used only when the frame carries no readable size.
+- **T3's strip.** Inside the frame, ServerBrowserSurface puts a "Take control"
+  status strip (about 33px) under the page canvas, and the canvas letterboxes
+  (`object-contain`) into what is left. t3+ measures the strip as the surface
+  height minus the canvas box height and adds it below the ratio-locked page.
+- **Expanded bound.** Expand is no longer capped at 420px tall. It may use the
+  whole chat column below the header and above the composer (and left of thread
+  details), at the page's ratio. Those are the parts that must stay reachable;
+  the conversation behind it was already covered rather than reflowed, and
+  Compact or Escape from the controls is one step away. On a 1280x800 window
+  that is about 850x534 against Compact's 400x250.
+- **Too little room.** If the locked page would be under 180px wide, the frame
+  keeps that minimum width and accepts bars so the controls stay usable.
 
 Tab reaches the Expand/Compact button and the native controls. Escape **from
 those controls** compacts an expanded preview, or closes a compact preview.
@@ -45,8 +78,8 @@ extension leaves the player native rather than disabling its controls.
   rather than reflowing them. The header and composer remain accessible when
   enough room is available.
 - The server-browser surface observes its displayed size and maps input itself,
-  but the floating player uses `followSize={false}`. Expanding magnifies or
-  letterboxes the existing browser viewport; it does not request a new remote
+  but the floating player uses `followSize={false}`. Expanding magnifies the
+  existing browser viewport at its own ratio; it does not request a new remote
   viewport. Stream resolution, control ownership and reconnects remain native.
 - Desktop-native browser surfaces are composited outside the DOM. t3+ cannot
   guarantee their clipping, stacking or input alignment after a CSS-only layout
@@ -58,13 +91,16 @@ extension leaves the player native rather than disabling its controls.
   unmount it. t3+ does not force it back or override those actions. Session
   continuity across those native transitions belongs to T3.
 
-`test/floatingPreview.test.js` covers geometry, stable surface identity, input
+`test/floatingPreview.test.js` covers geometry (including the ratio lock in both
+modes, width- and height-limited, with and without T3's strip), stable surface identity, input
 boundaries, native actions, mode isolation, discovery and cleanup using a
 T3-shaped fixture. It does not certify the native compositor or a live remote
 browser session.
 
-The visual harness also renders a fake interactive browser page and captures
-both presentations:
+The visual harness also renders a fake interactive browser page in a
+T3-shaped server surface (16:10 page box over T3's strip, black where a wrong
+ratio would letterbox) and captures both presentations
+(`10-floating-browser-preview-{compact,expanded}` in `harness/screenshot.mjs`):
 
 - [Compact top-right preview](floating-preview-compact.png)
 - [Expanded chat-column preview](floating-preview-expanded.png)

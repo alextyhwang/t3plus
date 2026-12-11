@@ -195,7 +195,16 @@
       .preview-chat-column { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
       .preview-chat-canvas { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
       .preview-browser-layer { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
-      .preview-browser-surface { position: absolute; inset: 0; overflow: hidden; border-radius: 0 0 12px 12px; background: #f8fafc; color: #172033; font: 13px/1.45 Inter, system-ui, sans-serif; pointer-events: auto; }
+      /* ServerBrowserSurface.tsx: a flex-1 page box with an object-contain
+         canvas, and T3's control strip below it. The fake page is contained
+         in the box at the tab's 16:10, so a wrong frame ratio shows black bars. */
+      .preview-server-host { position: absolute; inset: 0; z-index: 48; overflow: hidden; border-radius: inherit; pointer-events: auto; }
+      .preview-server-surface { display: flex; width: 100%; height: 100%; flex-direction: column; overflow: hidden; }
+      .preview-server-page { position: relative; display: grid; min-height: 0; flex: 1; place-items: center; overflow: hidden; background: #000; container-type: size; }
+      .preview-server-page canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+      .preview-server-strip { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-top: 1px solid var(--border); background: var(--background); color: var(--muted-foreground); font-size: 12px; }
+      .preview-server-strip button { height: 24px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--foreground); font: inherit; }
+      .preview-browser-surface { position: relative; width: min(100cqw, 160cqh); aspect-ratio: 16 / 10; overflow: hidden; background: #f8fafc; color: #172033; font: 13px/1.45 Inter, system-ui, sans-serif; }
       .preview-browser-bar { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; background: #e8edf5; border-bottom: 1px solid #d2d9e5; }
       .preview-browser-dots { display: flex; gap: 4px; }
       .preview-browser-dots i { width: 7px; height: 7px; border-radius: 50%; background: #aab5c5; }
@@ -306,7 +315,8 @@
       if (params.has("group")) {
         THREADS.splice(7, 0,
           { key: "env1:o1", project: "ops", fav: ["OP", "#0e9f6e"], title: "Draft the release notes", status: ["working", "Working", "2m"], branch: "main" },
-          { key: "env1:o3", seen: true, project: "ops", fav: ["OP", "#0e9f6e"], title: "Worker: check tomorrow's calendar", time: "1m" });
+          { key: "env1:o3", seen: true, project: "ops", fav: ["OP", "#0e9f6e"], title: "Worker: check tomorrow's calendar", time: "1m" },
+          { key: "env1:o7", seen: true, project: "ops", fav: ["OP", "#0e9f6e"], title: "Triage the open issues", time: "1h", branch: "main" });
         THREADS.push(
           { key: "env1:o2", seen: true, project: "ops", fav: ["OP", "#0e9f6e"], title: "Compare two hosting plans", time: "3h" },
           { key: "env1:o6", project: "ops", fav: ["OP", "#0e9f6e"], title: "Pick a venue for the reunion", status: ["done", "Done"] },
@@ -330,7 +340,7 @@
             <span class="sr-only">${esc(t.title)}</span>
             <div class="row-body relative z-10${t.branch ? "" : " compact"}">
               <div class="line1 h-5"><span class="fav" style="--fav:${t.fav[1]}">${t.fav[0]}</span>${t.pinned ? `<span class="pin">${icon("pin", "s3")}</span>` : ""}
-                <span class="project truncate">${esc(t.project)}</span><span class="slot group/sidebar-status-slot"><span class="flex items-center">${slot}</span></span></div>
+                <span class="project truncate">${esc(t.project)}</span><span class="slot group/sidebar-status-slot relative ml-auto flex h-5"><span class="flex items-center">${slot}</span></span></div>
               <div class="line2 mt-1"><span aria-hidden="true" dir="auto" class="title ${t.key === currentKey || !t.seen ? "font-medium text-foreground" : "font-normal text-foreground/75"}">${esc(t.title)}</span>${t.branch ? "" : trail}</div>
               ${meta}
             </div>
@@ -382,7 +392,7 @@
                 <div class="composer-env"><span>${icon("monitor", "s35")} studio-mac</span><span>${icon("shield", "s35")} Auto</span></div>
               </div>
               <div class="preview-browser-layer">
-                <section aria-label="Floating browser preview" data-preview-mini-player="browser:preview-lab" style="position:absolute;left:28px;top:56px;width:360px;height:228px;border-radius:14px;pointer-events:none">
+                <section aria-label="Floating browser preview" data-preview-mini-player="browser:preview-lab" style="position:absolute;left:28px;top:56px;width:320px;height:200px;border-radius:12px;pointer-events:none">
                   <div class="cursor-grab" style="position:absolute;right:10px;top:10px;width:14px;height:14px;pointer-events:auto;z-index:52">
                     <div role="status" aria-label="Recording preview">Live preview</div>
                     <div style="position:absolute;right:0;top:0;display:flex;gap:2px;opacity:0;pointer-events:none;background:var(--popover,var(--background));padding:2px;border-radius:7px">
@@ -391,10 +401,15 @@
                       <button type="button" aria-label="Close floating preview">${icon("close")}</button>
                     </div>
                   </div>
-                  <div class="preview-browser-surface">
+                  <div class="preview-server-host"><div data-server-browser-surface="preview-lab" class="preview-server-surface">
+                    <div class="preview-server-page"><canvas width="1280" height="800"></canvas>
+                    <div class="preview-browser-surface">
                     <div class="preview-browser-bar"><span class="preview-browser-dots"><i></i><i></i><i></i></span><span class="preview-browser-url">http://localhost:3000/dashboard</span></div>
                     <div class="preview-browser-content"><div class="preview-browser-brand"><span>Acme Console</span><span>Preview lab</span></div><div class="preview-browser-hero"><h2>Build status</h2><p>Everything is ready for the next deploy.</p><button type="button" onclick="this.nextElementSibling.textContent='Deployment queued from the live preview.'">Queue deploy</button><div class="preview-browser-status">Click the button to verify page interaction.</div></div><div class="preview-browser-card-row"><div class="preview-browser-card"><strong>18</strong>Open tasks</div><div class="preview-browser-card"><strong>99.9%</strong>Uptime</div><div class="preview-browser-card"><strong>3m</strong>Last deploy</div></div></div>
                   </div>
+                    </div>
+                    <div class="preview-server-strip"><span role="status">Agent is browsing</span><button type="button">Take control</button></div>
+                  </div></div>
                   <div data-preview-mini-player-resize="east"></div><div data-preview-mini-player-resize="southwest"></div>
                 </section>
               </div>

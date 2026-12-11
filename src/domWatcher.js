@@ -7,9 +7,14 @@
  * Chrome paints the tab again.
  * `isNoise(node)`, when given, marks mutations t3+ never needs to react to
  * (text streaming into the message list): a batch made only of those is
- * dropped without scheduling a check.
+ * dropped without scheduling a check. It also gets the record, so attribute
+ * changes can be filtered by name.
+ * `isUrgent(records)`, when given, marks a batch that must show at once (T3
+ * moving its composer between the new-thread page and a thread): the check
+ * runs right in the observer callback, before Chrome paints the change, and
+ * the navigation burst starts so follow-up layout is not throttled either.
  */
-export function createDomWatcher({ win, doc, check, throttleMs, isNoise = null, attributeFilter = null }) {
+export function createDomWatcher({ win, doc, check, throttleMs, isNoise = null, isUrgent = null, attributeFilter = null }) {
   let timer = null;
   let observer = null;
   let running = false;
@@ -63,7 +68,13 @@ export function createDomWatcher({ win, doc, check, throttleMs, isNoise = null, 
       running = true;
       hidden = doc.visibilityState === "hidden";
       observer = new win.MutationObserver((records) => {
-        if (isNoise && records.every((record) => isNoise(record.target))) return;
+        if (isNoise && records.every((record) => isNoise(record.target, record))) return;
+        if (running && !hidden && isUrgent?.(records)) {
+          burstUntil = now() + BURST_MS;
+          if (timer !== null) win.clearTimeout(timer);
+          run();
+          return;
+        }
         schedule();
       });
       if (!hidden) observe();

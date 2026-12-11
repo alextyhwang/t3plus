@@ -4,13 +4,12 @@
 // task and calendar APIs need the task site's HttpOnly session cookie.
 //
 // Messages choose what to fetch, never a free URL: feeds come from
-// FETCH_ENDPOINTS, task calls must match tasks.js isTaskRoute, photos must be
-// Immich thumbnails. Unset endpoints (src/personal.js) are refused. No
+// FETCH_ENDPOINTS and task calls must match tasks.js isTaskRoute. Unset
+// endpoints (src/personal.js) are refused. No
 // redirects are followed and responses are capped at CONFIG_LIMITS.maxChars.
 import { CONFIG_LIMITS } from "./config.js";
 import { CALENDAR_AGENDA_ENDPOINT, FETCH_ENDPOINTS, TASKS_PAGE_ENDPOINT } from "./hosts.js";
-import { IMMICH_IMAGE_MAX_BYTES, IMMICH_IMAGE_TYPES, isImmichThumbnail } from "./immich.js";
-import { IMMICH, T3_ORIGIN } from "./personal.js";
+import { T3_ORIGIN } from "./personal.js";
 import { isTaskRoute } from "./tasks.js";
 
 const failure = (error) => ({ ok: false, status: 0, error: error instanceof Error ? error.message : String(error) });
@@ -47,22 +46,6 @@ export async function fetchConfig(url, fetchImpl = fetch) {
   } catch (error) {
     return failure(error);
   }
-}
-
-/** Fetches one private thumbnail through the worker; the key never reaches the extension. */
-export async function fetchImmichImage({ url } = {}, fetchImpl = fetch, imageEndpoint = IMMICH.imageEndpoint) {
-  if (typeof url !== "string" || !isImmichThumbnail(url, imageEndpoint)) return { ok: false, status: 0, error: "Immich image URL is not allowlisted." };
-  try {
-    const response = await fetchImpl(url, { method: "GET", cache: "no-store", credentials: "omit", redirect: "error" });
-    if (!response.ok) return { ok: false, status: response.status };
-    const blob = await response.blob();
-    if (blob.size > IMMICH_IMAGE_MAX_BYTES || !IMMICH_IMAGE_TYPES.test(blob.type)) return { ok: false, status: response.status, error: "Invalid photo preview." };
-    // Chrome runtime messages use JSON serialization; a Blob would become {}.
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    let binary = "";
-    for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
-    return { ok: true, status: response.status, base64: btoa(binary), mimeType: blob.type };
-  } catch (error) { return failure(error); }
 }
 
 /**
@@ -108,7 +91,6 @@ const handlers = {
   "t3plus/calendar": () => fetchCalendar(),
   "t3plus/task-request": (message) => fetchTaskRequest(message.request),
   "t3plus/tasks-signin": (_message, sender) => openTasksSignIn(sender, { windows: chrome.windows }),
-  "t3plus/immich-image": (message) => fetchImmichImage(message.request),
 };
 
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {

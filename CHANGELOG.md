@@ -4,6 +4,63 @@ Short history of t3+ releases. Details live in README.md; plans in ROADMAP.md.
 
 ## Unreleased
 
+## 0.24.4 (2026-12-10)
+
+Everything since 0.19.2 in one release.
+
+**Lighter and faster.** A T3 tab left open costs almost nothing: with nothing
+happening t3+ no longer checks the page every 200 ms, and it stops watching
+while the tab is hidden. Thread switches no longer make Chrome restyle the
+whole page: t3+ uses no `:has()` rules outside the sidebar row layout, keeps
+its page-wide settings while T3 swaps pages, and registers the new-thread
+page's layout variables as non-inherited. Measured on live T3, a switch
+between two threads now restyles about as many elements as T3 alone (18k,
+was 105k), and switching to the new-thread page takes about half the
+main-thread time it did. Bot faces and the glow are kept across page loads
+instead of being drawn again, and the browser preview no longer queries the
+page on every scroll. Details in `docs/notes/PERFORMANCE.md`.
+
+**Sidebar**
+- Title first is on by default: every thread row shows its title and time on
+  top, then the project with the computer, PR and agent icons. Rows find their
+  lines by position, so the layout reads the same on T3 Latest and Nightly
+  (`tools/liveRows.mjs` checks a live tab of each).
+- The Assistant group is now a row for the Assistant's project
+  (`ASSISTANT_GROUP` in `src/personal.js`): it opens the project's new-thread
+  draft, whose headline greets you, and its non-running threads sit flush
+  under it. Running threads stay in T3's Working shelf as T3's own rows.
+- **Routines.** Threads named in the new `routines` list in `t3plus.json` (by
+  thread id or schedule id) show with the bots under a Routines header, named
+  after their schedule, needs-you first and then by next run. A routine pops up
+  above the inbox while it has an unread result, a question or a failure, and
+  plays the working face while it runs. The bot list in Settings follows the
+  bot feed.
+- **Project profiles.** Right-click a project folder to choose its profile
+  tab, or use the new Project profiles card in Settings. The choice is kept in
+  the browser and Chrome Sync; `t3plus.json` is not changed.
+- A better working face: the eyes read along a line, blink and glance up.
+
+**Home cards**
+- **Weather** and **Status** cards (server config `weather`, `services`,
+  `extraServices`, `deviceLabels`; see `server/home_extras.py`): the next 12
+  hours over a dithered temperature curve, and whether each configured service
+  answered at the last check and each Tailscale device is online.
+- Pool cards count resets within 3 hours of each other as one, show the 5-hour
+  session limit as a band, and project each account through its weekly reset.
+  The Activity heatmap uses the dither look.
+- The new-thread page sits lower, and the row under its composer is clear.
+
+**Tasks and Calendar**
+- Tasks gets filters (All, Today, 3 days, Week, Done), Tomorrow and Dismiss in
+  each row's menu, an Undo toast, relative due times and a **Work on this**
+  action that starts an agent thread and then shows its live status. Tasks and
+  Calendar show at once from memory and refresh in the background.
+- The floating browser preview keeps the tab's aspect ratio, and the details
+  card ends early so a docked preview fits below it.
+
+**Removed:** the Immich photo widget and its thumbnail bridge (the server
+publisher is unchanged).
+
 ## 0.19.2 (2026-11-30)
 
 - Restored titles in the Assistant group when T3 gives the title and status lines the same height class.

@@ -17,6 +17,25 @@ export const BOT_GRID = 24;
 
 const BASE_LIGHT = [0.3, 0.26];
 
+/** The working face's script: [eyes, dx, dy, frames held], 150ms a frame. */
+const WORKING_SCRIPT = [
+  ["focus", -1, 0, 3], // start of a line
+  ["focus", 0, 0, 3],
+  ["focus", 1, 0, 4], // end of the line
+  ["focus", -1, 0, 3], // sweep back to the next line
+  ["focus", 0, 0, 3],
+  ["closed", 0, 0, 1], // blink
+  ["focus", 1, -1, 4], // glance up and aside: thinking it over
+  ["focus", 0, 0, 3],
+];
+const WORKING_STEPS = WORKING_SCRIPT.flatMap(([eyes, dx, dy, hold]) => Array.from({ length: hold }, () => ({ eyes, dx, dy })));
+
+function workingFrames() {
+  const n = WORKING_STEPS.length;
+  // One slow breath per loop: the ramp brightens a touch and settles back.
+  return WORKING_STEPS.map((step, f) => ({ ...step, boost: 0.035 * (0.5 - 0.5 * Math.cos((2 * Math.PI * f) / n)) }));
+}
+
 /**
  * Frames per mood. light: highlight position (0..1); eyes: glyph; dx/dy: eye
  * offset in cells; phase: shifts the dither threshold (makes the pixels
@@ -28,19 +47,10 @@ const MOODS = {
   waiting: { duration: 0, frames: [{ eyes: "lidded", dx: 1 }] },
   done: { duration: 0, frames: [{ eyes: "happy", boost: 0.08 }] },
   failed: { duration: 0, frames: [{ eyes: "x", boost: -0.22 }] },
-  // Busy: the light orbits the body, the dither shimmers and the eyes look around (with a blink).
-  working: {
-    duration: 1.6,
-    frames: [0, 1, 2, 3, 4, 5, 6, 7].map((f) => {
-      const a = (f / 8) * Math.PI * 2 + Math.PI * 1.25;
-      return {
-        light: [0.5 + 0.24 * Math.cos(a), 0.5 + 0.24 * Math.sin(a)],
-        eyes: f === 6 ? "closed" : "open",
-        dx: [-1, -1, 0, 1, 1, 0, 0, 0][f],
-        phase: f * 3,
-      };
-    }),
-  },
+  // Busy: the bot reads. The light stays put; the eyes squint a little and
+  // scan a line left to right in short hops, sweep back, read on, blink, then
+  // glance up as if thinking it over. The body breathes (a slow, faint boost).
+  working: { duration: (WORKING_STEPS.length * 150) / 1000, frames: workingFrames() },
   // Needs you: wide eyes that hop, a soft pulse, and a quick blink.
   attention: {
     duration: 1.4,
@@ -53,10 +63,10 @@ const MOODS = {
 };
 
 /** Stop index (0 light, 1 mid, 2 dark) for pixel x,y of a frame. Exported for tests. */
-export function ditherIndex(x, y, { light = BASE_LIGHT, phase = 0, boost = 0 } = {}) {
-  const cx = (x + 0.5) / BOT_GRID - light[0];
-  const cy = (y + 0.5) / BOT_GRID - light[1];
-  const t = Math.max(0, Math.min(1, Math.hypot(cx, cy) / 0.95 - boost));
+export function ditherIndex(x, y, { light = BASE_LIGHT, phase = 0, boost = 0, grid = BOT_GRID, reach = 0.95 } = {}) {
+  const cx = (x + 0.5) / grid - light[0];
+  const cy = (y + 0.5) / grid - light[1];
+  const t = Math.max(0, Math.min(1, Math.hypot(cx, cy) / reach - boost));
   const v = t * 2; // two bands: light->mid, mid->dark
   const band = Math.min(1, Math.floor(v));
   return v - band > bayerThreshold(x + phase, y + phase * 2) ? band + 1 : band;
@@ -125,6 +135,9 @@ function eyeGlyph(glyph, w, h) {
     case "closed":
       for (let dx = 0; dx < w; dx += 1) cells.push([dx, h - 2]);
       break;
+    case "focus": // a slight squint: the top lid one row lower than open
+      pill(1, h - 1, false);
+      break;
     case "lidded": // half-closed, looking sideways: flat top lid
       pill(2, h - 2, false);
       break;
@@ -144,8 +157,8 @@ function eyeGlyph(glyph, w, h) {
 }
 
 /** Cells of both eyes as "x,y" strings for a frame. */
-export function eyeCells(shape, frame = { eyes: "open" }) {
-  const [lx, rx, top, w, h] = EYES[shape] ?? EYES.circle;
+export function eyeCells(shape, frame = { eyes: "open" }, box = EYES[shape] ?? EYES.circle) {
+  const [lx, rx, top, w, h] = box;
   const dx = frame.dx ?? 0;
   const dy = frame.dy ?? 0;
   const cells = new Set();
@@ -168,19 +181,37 @@ export function eyeOutline(eyes) {
   return out;
 }
 
-/** SVG path data with horizontal runs merged ("M x y h n v1 h-n z"), keeping sprites small. */
-function runsPath(rows, offsetX) {
-  let d = "";
-  for (const [y, xs] of rows) {
-    xs.sort((a, b) => a - b);
-    for (let i = 0; i < xs.length; ) {
-      let j = i;
-      while (j + 1 < xs.length && xs[j + 1] === xs[j] + 1) j += 1;
-      d += `M${xs[i] + offsetX} ${y}h${j - i + 1}v1h-${j - i + 1}z`;
-      i = j + 1;
-    }
-  }
-  return d;
+/**
+ * The SVG fallback for a sprite sheet (no PNG encoder: Node tests, or an
+ * encoder failure): one path per palette entry below 4, with each frame's
+ * horizontal runs merged ("M x y h n v1 h-n z"). Built from the pixels only
+ * when it is used.
+ */
+function sheetSvgUrl(pixels, width, grid, frameCount, fills) {
+  const body = [0, 1, 2, 3]
+    .map((index) => {
+      let d = "";
+      for (let f = 0; f < frameCount; f += 1) {
+        const left = f * grid;
+        for (let y = 0; y < grid; y += 1) {
+          const row = y * width + left;
+          for (let x = 0; x < grid; ) {
+            if (pixels[row + x] !== index) {
+              x += 1;
+              continue;
+            }
+            let end = x;
+            while (end + 1 < grid && pixels[row + end + 1] === index) end += 1;
+            d += `M${x + left} ${y}h${end - x + 1}v1h-${end - x + 1}z`;
+            x = end + 1;
+          }
+        }
+      }
+      return d ? `<path fill="${fills[index]}" d="${d}"/>` : "";
+    })
+    .join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${grid}" shape-rendering="crispEdges">${body}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
 const cache = new Map();
@@ -216,27 +247,20 @@ export function botArt(color, shape = "circle", mood = "awake") {
   const stops = skin ? skin.stops : BOT_COLORS[c].stops;
   const marks = skin ? skinMarks(s) : new Map();
   const { frames, duration } = MOODS[m];
-  const layers = [new Map(), new Map(), new Map(), new Map()]; // per frame: 3 stops + eyes
-  let d = ["", "", "", ""];
   const width = BOT_GRID * frames.length;
   const pixels = new Uint8Array(width * BOT_GRID);
   frames.forEach((frame, f) => {
     const eyes = eyeCells(s, frame);
     const lit = skin?.lift ? { ...frame, boost: (frame.boost ?? 0) + skin.lift } : frame;
     const outline = eyeOutline(eyes);
-    for (const layer of layers) layer.clear();
     for (let y = 0; y < BOT_GRID; y += 1) {
       for (let x = 0; x < BOT_GRID; x += 1) {
         const cell = `${x},${y}`;
         // Eyes are white with a 1-pixel outline in the darkest stop, so they read on any part of the gradient.
         const index = eyes.has(cell) ? 3 : outline.has(cell) ? 2 : (marks.get(cell) ?? ditherIndex(x, y, lit));
         pixels[y * width + f * BOT_GRID + x] = index;
-        const row = layers[index].get(y) ?? [];
-        row.push(x);
-        layers[index].set(y, row);
       }
     }
-    d = d.map((path, i) => path + runsPath(layers[i], f * BOT_GRID));
   });
   const fills = [...stops, "#ffffff"];
   let encoded = null;
@@ -247,13 +271,7 @@ export function botArt(color, shape = "circle", mood = "awake") {
   }
   const sheet = typeof encoded === "string" ? encoded : encoded?.sheet;
   const motion = frames.length > 1 && typeof encoded?.motion === "string" ? `url("${encoded.motion}")` : null;
-  let url;
-  if (sheet) url = `url("${sheet}")`;
-  else {
-    const body = d.map((path, i) => (path ? `<path fill="${fills[i]}" d="${path}"/>` : "")).join("");
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${BOT_GRID}" shape-rendering="crispEdges">${body}</svg>`;
-    url = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-  }
+  const url = sheet ? `url("${sheet}")` : sheetSvgUrl(pixels, width, BOT_GRID, frames.length, fills);
   const art = { url, frames: frames.length, duration, motion };
   cache.set(key, art);
   return art;
@@ -281,3 +299,4 @@ export function defaultBotColor(key) {
   for (const ch of String(key)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   return names[hash % names.length];
 }
+

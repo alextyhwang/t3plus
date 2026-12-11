@@ -27,11 +27,14 @@ test('calendar shows one day, preserves navigation on refresh and resets on host
     view.sync(context); await settle(); view.sync(context);
     assert.equal(host.querySelectorAll('.t3plus-info-event').length, 2);
     assert.equal(host.querySelector('time').dateTime, '2026-11-01');
-    assert.equal(host.querySelector('h3 > a').textContent, 'Sunday, Nov 1');
+    assert.equal(host.querySelector('.t3plus-info-date').getAttribute('aria-label'), 'Sunday, Nov 1, open calendar');
+    assert.equal(host.querySelector('.t3plus-info-weekday').textContent, 'Sunday');
+    assert.equal(host.querySelector('.t3plus-info-daynum').textContent, '1');
+    assert.ok(host.querySelector('.t3plus-info-date').hasAttribute('data-today'));
     assert.equal(host.querySelector('.t3plus-info-clock').textContent, 'Now 1:30 AM');
     assert.equal(host.querySelectorAll('header [data-info-day]').length, 2);
     assert.equal(host.querySelector('details'), null);
-    assert.equal(host.querySelector('.t3plus-info-event-body').style.borderLeftColor, 'rgb(66, 133, 244)');
+    assert.equal(host.querySelector('.t3plus-info-event-body').style.getPropertyValue('--t3plus-event-color'), '#4285f4');
     assert.equal(host.querySelector('[data-info-day="-1"]').disabled, true);
     next().focus(); next().click();
     assert.equal(host.querySelectorAll('.t3plus-info-event').length, 1);
@@ -151,6 +154,20 @@ test("exact draft scope renders the agenda above the untouched task region and r
   assert.equal([...storage.area.data.keys()].some(k => /calendar|weather|agenda/.test(k)), false);
 });
 
+test("saved Assistant project threads also render the calendar details widget", async t => {
+  const dom = createDom("/env1/child", html.replace("details:env1:draft-thread", "details:env1:child").replace("<button data-draft-project-trigger>Project</button>", ""));
+  const membership = { environmentId: "env1", entries: new Map([["assistant", { projectId: GROUP.projectId }]]), threads: new Map([["child", { projectId: GROUP.projectId }]]) };
+  const { app } = createApp(dom, undefined, {
+    assistantGroup: GROUP,
+    botFeed: { readCache: async () => membership, load: async () => membership },
+    calendarFeed: { load: async () => sample(), signIn: async () => {} },
+    tasksFeed: { load: async () => ({ tasks: [] }) },
+  });
+  t.after(() => { app.stop(); dom.window.close(); });
+  await ready(app);
+  assert.ok(dom.window.document.querySelector(".t3plus-assistant-info"));
+});
+
 test("close/reopen same host discards late payloads, remounts and stopping removes owned UI", async () => {
   let resolve, calls = 0;
   const { dom, doc, app } = setup(() => ++calls === 1 ? new Promise(r => { resolve = r; }) : Promise.resolve(normalizeAgenda(agenda([]), now)));
@@ -233,7 +250,8 @@ test("a successful old snapshot displays Stale and never claims an empty current
   t.after(() => { app.stop(); dom.window.close(); });
   await ready(app);
   const card = doc.querySelector('.t3plus-info-calendar');
-  assert.match(card.querySelector('h3').textContent, /Stale/);
+  assert.match(card.querySelector('.t3plus-info-clock').textContent, /Stale/);
+  assert.equal(card.querySelector('h3').textContent, 'Calendar');
   assert.match(card.textContent, /No events for this day in the stale snapshot/);
   assert.match(card.querySelector('[data-info-refresh]').title, /As of/);
   assert.doesNotMatch(card.textContent, /No upcoming events in the next 7 days/);
@@ -251,4 +269,29 @@ test('agenda keeps the seven-day events and resolves source colors without accep
   assert.equal(data.today, '2026-11-01');
   assert.equal(data.horizon, '2026-11-08');
   assert.deepEqual(data.events.slice(0, 4).map(event => event.color), ['#123abc', '#4285f4', '#abcdef', null]);
+});
+
+test("a new Assistant draft paints the cached agenda at once and refreshes it after the TTL", async t => {
+  let calls = 0, resolve;
+  const { dom, doc, app, tick } = setup(() => ++calls === 1 ? Promise.resolve(sample()) : new Promise(r => { resolve = r; }));
+  t.after(() => { app.stop(); dom.window.close(); });
+  const openDraft = key => {
+    const stored = JSON.parse(dom.window.localStorage.getItem(DRAFT_KEY));
+    stored.state.draftThreadsByThreadKey[key] = { projectId: GROUP.projectId, environmentId: "env1", threadId: "draft-thread" };
+    dom.window.localStorage.setItem(DRAFT_KEY, JSON.stringify(stored));
+    dom.window.history.pushState({}, "", `/draft/${key}`);
+    app.watcher.flush();
+  };
+  await ready(app);
+  assert.match(doc.querySelector('.t3plus-info-calendar').textContent, /Synthetic 1/);
+  openDraft("second");
+  assert.match(doc.querySelector('.t3plus-info-calendar').textContent, /Synthetic 1/);
+  assert.doesNotMatch(doc.querySelector('.t3plus-info-calendar').textContent, /Loading/);
+  assert.equal(calls, 1);
+  tick(300001);
+  openDraft("third"); await settle();
+  assert.equal(calls, 2);
+  assert.match(doc.querySelector('.t3plus-info-calendar').textContent, /Synthetic 1/);
+  resolve(normalizeAgenda(agenda([]), now)); await settle(); app.watcher.flush();
+  assert.match(doc.querySelector('.t3plus-info-calendar').textContent, /No upcoming/);
 });

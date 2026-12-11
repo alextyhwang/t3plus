@@ -12,16 +12,18 @@ import { createBackdropRenderer } from "../backdropRenderer.js";
 import { createBotFeed } from "../botFeed.js";
 import { createHomeFeed } from "../homeData.js";
 import { createTasksFeed } from "../tasks.js";
-import { createImmichFeed } from "../immich.js";
 import { createCalendarFeed } from "../calendar.js";
 import { createBotStore } from "../bots.js";
+import { createProjectProfileStore } from "../projectProfiles.js";
 import { setBotArtEncoder } from "../botArt.js";
 import { assembleApng } from "../apng.js";
+import { createArtCache, createGlowCache } from "../artCache.js";
 import { createImageStore } from "../imageStore.js";
 import { createProfileViewStore } from "../profiles.js";
 import { createConfigProvider, createRuntimeFetcher } from "../remoteConfig.js";
 import { createSettingsStore } from "../settings.js";
-import { ASSISTANT_GROUP, IMMICH, TASKS_BASE } from "../personal.js";
+import { ASSISTANT_GROUP, TASKS_BASE } from "../personal.js";
+import { STORAGE_KEYS } from "../config.js";
 
 const area = chrome.storage.local;
 const sync = chrome.storage.sync;
@@ -40,9 +42,12 @@ async function openTaskSignIn(failure) {
 // Animated faces also get an animated PNG of the same frames (apng.js).
 let artCanvas = null;
 const pngBytes = (dataUrl) => Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(",") + 1)), (c) => c.charCodeAt(0));
-setBotArtEncoder((pixels, width, height, fills, { frames = 1, frameMs = 0 } = {}) => {
-  if (!fills.every((hex) => /^#[0-9a-f]{6}$/i.test(hex))) return null;
-  const palette = fills.map((hex) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)));
+// Encodings are kept across page loads (artCache.js): a load encodes only faces it has not seen.
+const artCache = createArtCache({ area, key: STORAGE_KEYS.artCache, win: window });
+setBotArtEncoder(artCache.wrap((pixels, width, height, fills, { frames = 1, frameMs = 0 } = {}) => {
+  // #rrggbb, or #rrggbbaa for see-through pixels.
+  if (!fills.every((hex) => /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(hex))) return null;
+  const palette = fills.map((hex) => [1, 3, 5, 7].map((i) => (i < hex.length ? Number.parseInt(hex.slice(i, i + 2), 16) : 255)));
   artCanvas ??= document.createElement("canvas");
   const canvas = artCanvas;
   canvas.width = width;
@@ -56,7 +61,7 @@ setBotArtEncoder((pixels, width, height, fills, { frames = 1, frameMs = 0 } = {}
     data[o] = rgb[0];
     data[o + 1] = rgb[1];
     data[o + 2] = rgb[2];
-    data[o + 3] = 255;
+    data[o + 3] = rgb[3];
   }
   ctx.putImageData(image, 0, 0);
   const sheet = canvas.toDataURL("image/png");
@@ -80,7 +85,7 @@ setBotArtEncoder((pixels, width, height, fills, { frames = 1, frameMs = 0 } = {}
     motion = null;
   }
   return { sheet, motion };
-});
+}));
 
 const app = createT3Plus({
   win: window,
@@ -91,6 +96,7 @@ const app = createT3Plus({
   configProvider: createConfigProvider({ area, changedEvent: changed, fetchRemote }),
   botStore: createBotStore(area, changed),
   groupViewStore: createGroupViewStore(area, changed),
+  projectProfileStore: createProjectProfileStore(area, changed),
   botFeed: createBotFeed({ area, fetchRemote }),
   homeFeed: createHomeFeed({ area, fetchRemote }),
   assistantGroup: ASSISTANT_GROUP,
@@ -103,12 +109,7 @@ const app = createT3Plus({
     requestRemote: (request) => chrome.runtime.sendMessage({ type: "t3plus/task-request", request }),
     signIn: () => openTaskSignIn("Could not open task sign-in."),
   }) : null,
-  immichFeed: createImmichFeed({
-    fetchRemote,
-    requestImage: (url) => chrome.runtime.sendMessage({ type: "t3plus/immich-image", request: { url } }),
-  }),
-  immichConfig: IMMICH,
-  backdropRenderer: createBackdropRenderer({ win: window, doc: document }),
+  backdropRenderer: createBackdropRenderer({ win: window, doc: document, glowCache: createGlowCache({ area, key: STORAGE_KEYS.glowCache, win: window }) }),
   assetUrl: (path) => chrome.runtime.getURL(path),
   isAlive: () => Boolean(chrome.runtime?.id),
   backup: {
@@ -126,11 +127,13 @@ try {
 } catch {
   page = null;
 }
-restoreBackups(area, { sync, page })
-  .catch((error) => {
+Promise.all([
+  restoreBackups(area, { sync, page }).catch((error) => {
     console.warn("t3+: could not restore saved preferences", error);
     return [];
-  })
+  }),
+  artCache.load().catch(() => {}),
+])
   .then(() => {
     mirrorToSync({ local: area, sync, page, changedEvent: changed });
     return app.start();

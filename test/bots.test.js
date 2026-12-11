@@ -8,6 +8,7 @@ import { threadIdFromKey } from "../src/threadKey.js";
 import {
   applyAvatarVars,
   botTitleLabel,
+  botTitleTone,
   classifyBots,
   classifyBotsWithFallback,
   clearAvatarVars,
@@ -16,6 +17,7 @@ import {
   normalizeBotPrefs,
   parseBotTitle,
   parseRowStatus,
+  botMood,
   resolveBotPresentation,
 } from "../src/bots.js";
 import { BOT_COLORS, BOT_SHAPES, BOT_SKINS, DEFAULT_BOT_MARKER, DITHER_STYLES, STORAGE_KEYS, T3PLUS } from "../src/config.js";
@@ -155,11 +157,11 @@ test("ball shapes: football and basketball bring their own ramp and markings in 
   const seams = [...skinMarks("basketball").values()];
   assert.ok(seams.length >= 40 && seams.every((layer) => layer === 2), "dark seams");
   // Laces never touch the eyes or their outline, in any frame of any mood.
-  const glyphs = ["open", "closed", "lidded", "wide", "happy", "x"];
+  const glyphs = ["open", "closed", "focus", "lidded", "wide", "happy", "x"];
   for (const eyes of glyphs) {
     for (const dx of [-1, 0, 1]) {
       for (const dy of [-1, 0]) {
-        if (dx && dy) continue; // working moves sideways, attention hops: never both
+        if (dx < 0 && dy) continue; // working reads sideways and glances up and right, attention hops: never up-left
         const cells = eyeCells("football", { eyes, dx, dy });
         const around = eyeOutline(cells);
         for (const lace of skinMarks("football").keys()) assert.ok(!cells.has(lace) && !around.has(lace), `${eyes} ${dx},${dy}: lace ${lace}`);
@@ -317,6 +319,34 @@ test("decorateBotRows lays out name, preview and avatar on T3's row in place; id
   assert.equal(row.getAttribute("style"), null);
 });
 
+test("a bot row carries its title's state classes as words, which the shown name's CSS reads (no :has())", async () => {
+  const dom = createDom("/", sidebarHtml());
+  const doc = dom.window.document;
+  const inner = findSidebarInner(doc);
+  const decorate = () => {
+    const scan = scanSidebar(inner);
+    decorateBotRows(doc, scan, classifyBots(scan, DEFAULT_BOT_MARKER), {});
+  };
+  decorate();
+  const row = doc.querySelector('[data-thread-item="env1:bot1"] [data-sidebar-row]');
+  const title = row.querySelector(`[${T3PLUS.botTitleAttr}]`);
+  title.className = "min-w-0 flex-1 truncate text-sm font-normal text-foreground/75";
+  decorate();
+  assert.equal(row.getAttribute(T3PLUS.botToneAttr), "normal fg75");
+  title.className = "min-w-0 flex-1 truncate text-sm text-secondary-label/70";
+  decorate();
+  assert.equal(row.getAttribute(T3PLUS.botToneAttr), "secondary70", "a /70 shade is not the plain one");
+  title.className = "truncate";
+  decorate();
+  assert.equal(row.hasAttribute(T3PLUS.botToneAttr), false);
+  assert.equal(botTitleTone(null), null);
+  const { readFile } = await import("node:fs/promises");
+  const css = await readFile(new URL("../src/styles/content.css", import.meta.url), "utf8");
+  for (const tone of ["normal", "fg75", "fg95", "muted", "secondary", "secondary70"]) {
+    assert.ok(css.includes(`[${T3PLUS.botToneAttr}~="${tone}"] [data-t3plus-bot-top]::before`), tone);
+  }
+});
+
 test("a bot whose second line is owned elsewhere (the Assistant's summary) gets no preview of its own", () => {
   const dom = createDom("/", sidebarHtml());
   const doc = dom.window.document;
@@ -330,9 +360,11 @@ test("a bot whose second line is owned elsewhere (the Assistant's summary) gets 
 
 test("clearAvatarVars removes everything applyAvatarVars wrote", () => {
   const el = createDom("/", "<span id='a'></span>").window.document.getElementById("a");
-  const view = resolveBotPresentation({ key: "env1:bot1", titleLabel: "Bot", status: "working" }, { shape: "star", color: "green" });
-  applyAvatarVars(el, view);
-  assert.ok(el.hasAttribute("data-animated"), "the working face is animated");
+  const still = resolveBotPresentation({ key: "env1:bot1", titleLabel: "Bot" }, { shape: "star", color: "green" });
+  const art = botArt("green", "star", "working");
+  // botArt still draws every mood; an animated face writes every variable.
+  applyAvatarVars(el, { ...still, mood: "working", fill: art.url, frames: art.frames, duration: art.duration, motion: art.motion });
+  assert.ok(el.hasAttribute("data-animated"));
   clearAvatarVars(el);
   assert.equal(el.getAttribute("style"), "");
   assert.deepEqual(el.getAttributeNames(), ["id", "style"]);
@@ -351,7 +383,7 @@ test("app: bot rows show workload, and Settings edits shape and color", async ()
 
   const row = sdoc.querySelector('[data-sidebar-row="env1:bot1"]');
   assert.equal(row.getAttribute(T3PLUS.botAttr), "working");
-  assert.equal(row.querySelector(`[${T3PLUS.botTitleAttr}]`).getAttribute(T3PLUS.botTitleAttr), "Working on your request");
+  assert.equal(row.querySelector(`[${T3PLUS.botTitleAttr}]`).getAttribute(T3PLUS.botTitleAttr), "Running now");
   assert.equal(sdoc.querySelectorAll('[data-sidebar-row="env1:bot1"]').length, 1);
   const plain = sdoc.querySelector('[data-sidebar-row="env1:a1"]');
   assert.equal(plain.hasAttribute(T3PLUS.botAttr), false);
@@ -406,6 +438,38 @@ test("app: bot rows show workload, and Settings edits shape and color", async ()
   for (const app of [sideApp, settingsApp]) app.stop();
 });
 
+test("the bot feed sets the bot list: routines are added, bots it no longer lists are cleared", async () => {
+  const area = createFakeChromeStorage();
+  const feedOf = (bots, environmentId = "env1") => createBotFeed({
+    area: area.area,
+    fetchRemote: createFakeRemote({ ok: true, status: 200, text: JSON.stringify({ version: 1, environmentId, bots }) }),
+  });
+  const routine = (title) => ({ text: "", projectId: "p1", routine: true, title });
+  const old = { "env1:old": { title: "Old run", seenAt: 1 }, "env1:r1": { title: "Daily cleanup", seenAt: 2 }, "env2:far": { title: "Elsewhere", seenAt: 3 }, "env1:face": { title: "[[t3plus:bot:v1]] Assistant", seenAt: 4 } };
+  const run = async (botFeed) => {
+    area.area.data.set(STORAGE_KEYS.knownBots, { ...old });
+    area.area.data.set(STORAGE_KEYS.bots, { "env1:old": { shape: "diamond", color: "purple" } });
+    const dom = createDom("/settings/appearance", T3_APPEARANCE_HTML);
+    const { app } = createApp(dom, area, { remote: createFakeRemote({ ok: false, status: 404 }), botFeed, assistantGroup: { botThreadId: "face", projectId: "p1", label: "Home", skipTitlePrefixes: [] } });
+    await app.start();
+    await settle();
+    await settle();
+    const listed = [...dom.window.document.querySelectorAll(".t3plus-bot-editor")].map((el) => el.getAttribute("data-bot-key"));
+    app.stop();
+    return { listed: listed.sort(), known: Object.keys(area.area.data.get(STORAGE_KEYS.knownBots)).sort() };
+  };
+
+  const current = await run(feedOf({ r1: routine("Daily cleanup"), "mcp:r2": routine("Weekly upgrade") }));
+  assert.deepEqual(current.listed, ["env1:face", "env1:mcp:r2", "env1:r1", "env2:far"]);
+  assert.deepEqual(current.known, ["env1:face", "env1:r1", "env2:far"]);
+  assert.ok(area.area.data.get(STORAGE_KEYS.bots)["env1:old"], "a cleared bot's saved face stays");
+
+  // A feed that lists nothing, or names no environment, clears nothing.
+  for (const feed of [feedOf({}), feedOf({ r1: routine("Daily cleanup") }, null)]) {
+    assert.deepEqual((await run(feed)).known, Object.keys(old).sort());
+  }
+});
+
 test("bots feature off removes every bot decoration", async () => {
   const dom = createDom("/", sidebarHtml());
   const doc = dom.window.document;
@@ -427,6 +491,28 @@ test("bot moods: closed eyes when idle, animated sprites when working or needing
   assert.equal(idle.frames, 1);
   assert.equal(idle.duration, 0);
   assert.ok(working.frames >= 6 && working.duration > 0, "working animates");
+  // Working keeps the light where the still face has it: the bot reads and blinks, the light never orbits.
+  const lightCenters = (art, grid) => {
+    const svg = decodeURIComponent(art.url);
+    const lightest = svg.match(/<path fill="#a8d1ff" d="([^"]*)"/)[1];
+    const sums = Array.from({ length: art.frames }, () => [0, 0, 0]);
+    for (const [, x, y, n] of lightest.matchAll(/M(\d+) (\d+)h(\d+)/g)) {
+      for (let i = 0; i < Number(n); i += 1) {
+        const px = Number(x) + i;
+        const s = sums[Math.floor(px / grid)];
+        s[0] += px % grid;
+        s[1] += Number(y);
+        s[2] += 1;
+      }
+    }
+    return sums.map(([sx, sy, count]) => [sx / count, sy / count]);
+  };
+  for (const [art, grid] of [[working, 24]]) {
+    const centers = lightCenters(art, grid);
+    for (const [x, y] of centers) {
+      assert.ok(Math.abs(x - centers[0][0]) < 1 && Math.abs(y - centers[0][1]) < 1, `the highlight stays put (${grid}px)`);
+    }
+  }
   assert.ok(attention.frames >= 6 && attention.duration > 0, "needs-you animates");
   const svgWidth = (art) => Number(decodeURIComponent(art.url).match(/viewBox="0 0 (\d+) 24"/)[1]);
   assert.equal(svgWidth(working), 24 * working.frames, "one 24x24 frame per step, side by side");
@@ -435,14 +521,15 @@ test("bot moods: closed eyes when idle, animated sprites when working or needing
   assert.equal(rows(eyeCells("circle", { eyes: "closed" })), 1);
   assert.ok(rows(eyeCells("circle", { eyes: "wide" })) > rows(eyeCells("circle", { eyes: "open" })));
   assert.notDeepEqual([...eyeCells("circle", { eyes: "x" })], [...eyeCells("circle", { eyes: "happy" })]);
-  // Unknown status -> the neutral face; the row decoration marks animated avatars.
+  // A sidebar face plays the working face while its thread runs or waits, and is still otherwise.
+  assert.deepEqual(["working", "waiting", "idle", "done", "attention", "failed"].map(botMood), ["working", "working", "awake", "awake", "awake", "awake"]);
   const view = resolveBotPresentation({ key: "env1:bot1", titleLabel: "Ops", status: "working" }, { color: "red" });
-  assert.equal(view.mood, "working");
-  assert.equal(view.frames, botArt("red", "circle", "working").frames, "the row animates every frame of the working sprite");
-  assert.equal(resolveBotPresentation({ key: "k:1", titleLabel: "x" }, {}).mood, "awake");
+  assert.equal(view.mood, "awake", "still unless a mood is given");
+  assert.equal(view.frames, 1);
+  assert.equal(resolveBotPresentation({ key: "k:1", titleLabel: "x" }, {}, botMood("working")).frames, working.frames);
 });
 
-test("decorated bot rows: animated avatar while working, static closed eyes when idle, two lines only", () => {
+test("decorated bot rows: the working face while running or waiting, still when idle, two lines only", () => {
   // T3's card row: the body (relative z-10) holds the top, title and branch lines.
   const card = `<li data-thread-item="env1:bot1"><div role="button" data-sidebar-row="env1:bot1" aria-label="${BOT_TITLE}, Working, ops">
     <span class="sr-only">${BOT_TITLE}</span>
@@ -458,16 +545,35 @@ test("decorated bot rows: animated avatar while working, static closed eyes when
   const row = doc.querySelector('[data-sidebar-row="env1:bot1"]');
   const avatar = row.querySelector(".t3plus-bot-avatar");
   assert.equal(avatar.getAttribute("data-t3plus-mood"), "working");
-  assert.ok(avatar.hasAttribute("data-animated"));
-  assert.ok(Number(avatar.style.getPropertyValue("--t3plus-bot-frames")) > 1);
+  assert.equal(avatar.hasAttribute("data-animated"), true);
+  assert.notEqual(avatar.style.getPropertyValue("--t3plus-bot-frames"), "");
+  decorateBotRows(doc, scan, [{ ...bots[0], status: "waiting" }], {}, () => "Ran.");
+  assert.equal(avatar.getAttribute("data-t3plus-mood"), "working", "waiting on sub-threads still animates");
   assert.equal(row.querySelector(".t3plus-bot-metaline"), null, "no model/computer line");
   assert.ok(branchLine.hasAttribute("data-t3plus-bot-hide"), "T3's branch line is hidden");
   assert.equal(row.querySelector(`[${T3PLUS.botTitleAttr}]`).getAttribute(T3PLUS.botTitleAttr), "Ran.");
 
   decorateBotRows(doc, scan, [{ ...bots[0], status: "idle" }], {}, () => "Ran.");
-  assert.equal(avatar.getAttribute("data-t3plus-mood"), "idle");
+  assert.equal(avatar.getAttribute("data-t3plus-mood"), "awake");
   assert.equal(avatar.hasAttribute("data-animated"), false);
   assert.equal(avatar.style.getPropertyValue("--t3plus-bot-frames"), "");
+});
+
+test("current T3 rows (no sr-only copy, visible title without aria-hidden) still get the second line", () => {
+  // Live app.t3.codes markup, 2026-11-17: the title is one dir="ltr" span.
+  const card = `<li data-thread-item="env1:bot1"><div role="button" data-sidebar-row="env1:bot1" aria-label="${BOT_TITLE}, ops">
+    <div class="relative z-10"><div class="flex"><span>ops</span><span class="group/sidebar-status-slot">4m</span></div>
+      <div class="mt-1 flex"><span class="min-w-0 flex-1 truncate" dir="ltr">${BOT_TITLE}</span></div><div class="flex"><span>main</span></div></div></div></li>`;
+  const dom = createDom("/", sidebarHtml().replace("</ul>", `${card}</ul>`).replace(/<li data-thread-item="env1:bot1"[\s\S]*?<\/li>/, ""));
+  const doc = dom.window.document;
+  const scan = scanSidebar(findSidebarInner(doc));
+  const bots = classifyBots(scan, DEFAULT_BOT_MARKER);
+  assert.equal(bots.length, 1);
+  decorateBotRows(doc, scan, bots, {}, () => "Next 9:00 AM");
+  const title = doc.querySelector(`[data-sidebar-row="env1:bot1"] [${T3PLUS.botTitleAttr}]`);
+  assert.ok(title, "the visible title span is found");
+  assert.equal(title.getAttribute(T3PLUS.botTitleAttr), "Next 9:00 AM");
+  assert.equal(title.textContent, BOT_TITLE, "T3's title text is untouched");
 });
 
 test("bot feed carries model and computer (shown in Settings)", async () => {

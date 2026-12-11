@@ -18,11 +18,13 @@ export function syncGlassMaterial(doc, win) {
     return s;
   };
   let material = null;
+  let seen = false;
   for (const shell of doc.querySelectorAll(T3_SELECTORS.composerShell)) {
     const host = shell.querySelector(T3_SELECTORS.composerHost);
     const main = shell.querySelector(T3_SELECTORS.composerMainSurface);
     for (const [el, pseudo] of [[main, undefined], [host, "::before"], [shell, "::before"]]) {
       const paint = visible(el, pseudo);
+      seen ||= Boolean(paint);
       const filter = paint?.getPropertyValue("backdrop-filter");
       if (!paint || !filter || filter === "none") continue;
       const rim = visible(main, "::after") ?? visible(host, "::after");
@@ -34,7 +36,14 @@ export function syncGlassMaterial(doc, win) {
     }
     if (material) break;
   }
-  if (!material) { clearGlassMaterial(doc); return false; }
+  // A shown composer without glass (a theme without it) clears the material.
+  // No composer on screen (T3 swaps it during a route change) keeps the last
+  // one: each variable on <html> restyles the whole page when it changes, and
+  // clearing then setting them again cost two of those per thread switch.
+  if (!material) {
+    if (seen) clearGlassMaterial(doc);
+    return false;
+  }
   for (const [name, value] of Object.entries(material)) {
     if (doc.documentElement.style.getPropertyValue(variable(name)) !== value) doc.documentElement.style.setProperty(variable(name), value);
   }
